@@ -1,0 +1,37 @@
+name: Production security build
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "security/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ubik2-security-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: yarn
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile --non-interactive
+      - name: Build production bundle
+        run: yarn build
+        env:
+          NODE_ENV: production
+          JWT_SECRET: ci-only-not-a-production-secret-please-ignore-123456
+          MONGO_URL: mongodb://127.0.0.1:27017/ubik2_yemg_ci
+          DB_NAME: ubik2_yemg_ci
+          NEXT_PUBLIC_BASE_URL: https://example.invalid

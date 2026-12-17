@@ -1778,6 +1778,9 @@ const App = () => {
   const submitProduct = async (e) => {
     e?.preventDefault();
     try {
+      if (productForm.taxMode === 'custom' && String(productForm.taxPercent ?? '').trim() === '') {
+        return toast.error('Introduce una tasa individual válida o selecciona heredar el impuesto general.');
+      }
       const payload = { ...productForm, price: Number(productForm.price), stock: Number(productForm.stock), taxPercent: productForm.taxMode === 'custom' ? Number(productForm.taxPercent) : null };
       delete payload.taxMode;
       if (editingProduct) {
@@ -2871,7 +2874,9 @@ const App = () => {
                 ? 'Pago por Transfermóvil'
                 : checkoutPaymentMethod === 'enzona'
                   ? 'Pago por EnZona'
-                  : 'Elige tu criptomoneda y red'}
+                  : checkoutPaymentMethod === 'cash'
+                    ? 'Pago en efectivo'
+                    : 'Elige tu criptomoneda y red'}
             </DialogTitle>
             <DialogDescription>
               Selecciona cómo deseas pagar. El pedido se creará después de confirmar.
@@ -6366,7 +6371,7 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
 
     const fee = Number(businessDeliveryFeeCUP);
     const taxRate = Number(businessTaxPercent);
-    if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
+    if (String(businessTaxPercent).trim() === '' || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
       setBusinessMessage('El impuesto general debe estar entre 0 y 100%.');
       return;
     }
@@ -8653,7 +8658,7 @@ const ProductDialog = ({ open, onOpenChange, editing, form, setForm, onSubmit, o
           <Select value={form.taxMode || 'inherit'} onValueChange={(v) => setForm({ ...form, taxMode: v })}>
             <SelectTrigger><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="inherit">Usar impuesto general del negocio ({Number(business?.taxPercent ?? 0)}%)</SelectItem>
+              <SelectItem value="inherit">Usar impuesto general del negocio</SelectItem>
               <SelectItem value="custom">Definir tasa propia</SelectItem>
             </SelectContent>
           </Select>

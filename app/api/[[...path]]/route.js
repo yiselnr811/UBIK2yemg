@@ -183,9 +183,12 @@ async function rateLimit(db, ip, key, maxRequests = 10, windowMs = 60000) {
     : { allowed: true, remaining: maxRequests - count };
 }
 function getClientIP(request) {
-  return request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-    || request.headers.get('x-real-ip')
-    || 'unknown';
+  // Reverse proxies append the observed client address to X-Forwarded-For.
+  // Use the right-most non-empty entry, not a caller-controlled left-most value.
+  const forwarded = request.headers.get('x-forwarded-for');
+  const forwardedChain = forwarded ? forwarded.split(',').map((value) => value.trim()).filter(Boolean) : [];
+  const candidate = forwardedChain.at(-1) || request.headers.get('x-real-ip') || 'unknown';
+  return candidate.slice(0, 64);
 }
 
 // ===== ZOD SCHEMAS =====

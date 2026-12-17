@@ -6114,6 +6114,8 @@ function sanitizeBuyerOrder(order) {
     };
   }
   delete safe.carrierService;
+  // The tax remains an internal order calculation; buyers only receive the final total.
+  delete safe.taxAmount;
 
   if (safe.paymentDetails && typeof safe.paymentDetails === 'object') {
     safe.paymentDetails = { ...safe.paymentDetails };

@@ -141,9 +141,14 @@ function normalizeTxHash(txHash) {
 // folder: 'products' or 'logos'
 async function uploadToCloudinary(dataUrlOrUrl, folder = 'products') {
   if (!CLOUDINARY_ENABLED) throw new Error('Cloudinary no configurado');
-  if (!dataUrlOrUrl || typeof dataUrlOrUrl !== 'string') throw new Error('Imagen vacía');
-  // If it's already a Cloudinary URL, return as is
-  if (dataUrlOrUrl.includes('res.cloudinary.com')) return dataUrlOrUrl;
+  if (typeof dataUrlOrUrl !== 'string' || !dataUrlOrUrl) throw new Error('Imagen vacía');
+  if (/^https:\/\/res\.cloudinary\.com\/[a-z0-9_-]+\//i.test(dataUrlOrUrl)) return dataUrlOrUrl;
+
+  const match = dataUrlOrUrl.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) throw new Error('Formato de imagen no permitido');
+  const bytes = Buffer.from(match[2], 'base64');
+  if (!bytes.length || bytes.length > 5 * 1024 * 1024) throw new Error('La imagen supera el límite de 5 MB');
+
   const result = await cloudinary.uploader.upload(dataUrlOrUrl, {
     folder: `ubik2-yemg/${folder}`,
     resource_type: 'image',
@@ -154,21 +159,28 @@ async function uploadToCloudinary(dataUrlOrUrl, folder = 'products') {
 
 const resend = RESEND_API_KEY ? new Resend(RESEND_API_KEY) : null;
 
-// ===== RATE LIMITING (in-memory, per-IP) =====
-const rateLimitMap = new Map();
-function rateLimit(ip, key, maxRequests = 10, windowMs = 60000) {
+// ===== RATE LIMITING (shared MongoDB fixed-window counter) =====
+async function rateLimit(db, ip, key, maxRequests = 10, windowMs = 60000) {
   const now = Date.now();
-  const mapKey = `${ip}:${key}`;
-  const entry = rateLimitMap.get(mapKey);
-  if (!entry || now - entry.windowStart > windowMs) {
-    rateLimitMap.set(mapKey, { count: 1, windowStart: now });
-    return { allowed: true, remaining: maxRequests - 1 };
+  const bucket = Math.floor(now / windowMs);
+  const id = `${key}:${ip}:${bucket}`;
+  let entry;
+  try {
+    entry = await db.collection('security_rate_limits').findOneAndUpdate(
+      { _id: id },
+      { $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date((bucket + 2) * windowMs) } },
+      { upsert: true, returnDocument: 'after' }
+    );
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    await db.collection('security_rate_limits').updateOne({ _id: id }, { $inc: { count: 1 } });
+    entry = await db.collection('security_rate_limits').findOne({ _id: id });
   }
-  if (entry.count >= maxRequests) {
-    return { allowed: false, remaining: 0, retryAfter: Math.ceil((entry.windowStart + windowMs - now) / 1000) };
-  }
-  entry.count++;
-  return { allowed: true, remaining: maxRequests - entry.count };
+  const count = Number(entry?.count || 0);
+  const retryAfter = Math.max(1, Math.ceil(((bucket + 1) * windowMs - now) / 1000));
+  return count > maxRequests
+    ? { allowed: false, remaining: 0, retryAfter }
+    : { allowed: true, remaining: maxRequests - count };
 }
 function getClientIP(request) {
   return request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
@@ -1118,6 +1130,7 @@ async function ensureIndexes(db) {
       db.collection('users').createIndex({ email: 1 }, { unique: true }).catch(() => {}),
       db.collection('users').createIndex({ id: 1 }, { unique: true }).catch(() => {}),
       db.collection('users').createIndex({ resetToken: 1 }),
+      db.collection('security_rate_limits').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       // Reviews
       db.collection('reviews').createIndex({ productId: 1, createdAt: -1 }),
       db.collection('reviews').createIndex({ businessId: 1, createdAt: -1 }),
@@ -3399,7 +3412,7 @@ async function route(request, method, path) {
   if (path[0] === 'auth') {
     if (path[1] === 'register' && method === 'POST') {
       const ip = getClientIP(request);
-      const limit = rateLimit(ip, 'register', 5, 10 * 60 * 1000);
+      const limit = await rateLimit(db, ip, 'register', 5, 10 * 60 * 1000);
       if (!limit.allowed) return json({ error: 'Demasiados intentos. Intenta más tarde.', retryAfter: limit.retryAfter }, 429);
       const body = await request.json();
       const parsedRegister = registerSchema.safeParse(body || {});
@@ -3464,14 +3477,14 @@ async function route(request, method, path) {
       };
       await db.collection('users').insertOne(user);
 
-      const token = jwt.sign({ id: userId, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: '30d' });
+      const token = jwt.sign({ id: userId, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: '12h' });
       const { password: _, ...userOut } = user;
       return json({ token, user: userOut, business });
     }
 
     if (path[1] === 'login' && method === 'POST') {
       const ip = getClientIP(request);
-      const limit = rateLimit(ip, 'login', 10, 60000);
+      const limit = await rateLimit(db, ip, 'login', 10, 60000);
       if (!limit.allowed) return json({ error: 'Demasiados intentos. Intenta más tarde.', retryAfter: limit.retryAfter }, 429);
       const body = await request.json();
       const parsedLogin = loginSchema.safeParse(body || {});
@@ -3489,7 +3502,7 @@ async function route(request, method, path) {
       if (!ok) return json({ error: 'Credenciales inválidas' }, 401);
       const business = await db.collection('businesses').findOne({ id: user.businessId });
       const effectiveUser = isConfiguredAdmin(user) ? { ...user, role: 'admin' } : user;
-      const token = jwt.sign({ id: effectiveUser.id, email: effectiveUser.email, role: effectiveUser.role }, JWT_SECRET, { expiresIn: '30d' });
+      const token = jwt.sign({ id: effectiveUser.id, email: effectiveUser.email, role: effectiveUser.role }, JWT_SECRET, { expiresIn: '12h' });
       const { password: _, ...userOut } = effectiveUser;
       return json({ token, user: userOut, business });
     }
@@ -3543,7 +3556,7 @@ async function route(request, method, path) {
 
     if (path[1] === 'forgot' && method === 'POST') {
       const ip = getClientIP(request);
-      const limit = rateLimit(ip, 'forgot', 5, 60000);
+      const limit = await rateLimit(db, ip, 'forgot', 5, 60000);
       if (!limit.allowed) return json({ error: 'Demasiadas solicitudes. Intenta más tarde.', retryAfter: limit.retryAfter }, 429);
 
       const body = await request.json();
@@ -3572,7 +3585,7 @@ async function route(request, method, path) {
     if (path[1] === 'reset' && method === 'POST') {
       // Rate limiting
       const ip = getClientIP(request);
-      const rl = rateLimit(ip, 'reset', 5, 60000);
+      const rl = await rateLimit(db, ip, 'reset', 5, 60000);
       if (!rl.allowed) return json({ error: 'Demasiados intentos. Intenta más tarde.', retryAfter: rl.retryAfter }, 429);
 
       const body = await request.json();

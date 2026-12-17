@@ -2939,6 +2939,13 @@ const App = () => {
                     (sum, item) => sum + (Number(item.product?.price) || 0) * (Number(item.quantity) || 0),
                     0
                   ));
+                  const electronicPayment = checkoutPaymentMethod !== 'cash';
+                  const taxAmount = electronicPayment ? roundMoney(items.reduce((sum, item) => {
+                    const productRate = item.product?.taxPercent !== undefined && item.product?.taxPercent !== null
+                      ? Number(item.product.taxPercent) : Number(checkoutBusiness?.taxPercent ?? 0);
+                    return sum + roundMoney((Number(item.product?.price) || 0) * (Number(item.quantity) || 0) * productRate / 100);
+                  }, 0)) : 0;
+                  const taxableSubtotal = roundMoney(subtotal + taxAmount);
                   const rateValue = Number(settings?.usdRate);
                   const rate = Number.isFinite(rateValue) && rateValue > 0 ? rateValue : 120;
                   const feeCUP = deliveryMethod === 'delivery'
@@ -2949,9 +2956,9 @@ const App = () => {
                   );
                   const supportedCurrencies = ['USD', 'USDT', 'USDC'];
                   const localSubtotalCUP = currency === 'CUP'
-                    ? subtotal
+                    ? taxableSubtotal
                     : supportedCurrencies.includes(currency)
-                      ? roundMoney(subtotal * rate)
+                      ? roundMoney(taxableSubtotal * rate)
                       : null;
                   const localTotalCUP = localSubtotalCUP !== null &&
                     Number.isFinite(feeCUP) && feeCUP >= 0
@@ -2963,21 +2970,7 @@ const App = () => {
 
                   return (
                     <div className="mb-3 space-y-1 rounded-lg border bg-muted/40 p-3 text-sm" aria-live="polite">
-                      {isLocalPayment ? (
-                        <>
-                          <p>Precio original: <strong>{subtotal.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currency}</strong></p>
-                          <p>Tasa de cambio: <strong>{rate.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP por USD</strong></p>
-                          <p>Subtotal convertido: <strong>{localSubtotalCUP === null ? 'Conversión no disponible' : `${localSubtotalCUP.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP`}</strong></p>
-                          <p>Entrega: <strong>{feeCUP.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP</strong></p>
-                          <p className="font-bold text-green-800">Importe estimado a transferir: {localTotalCUP === null ? 'No disponible' : `${localTotalCUP.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP`}</p>
-                        </>
-                      ) : (
-                        <>
-                          <p>Subtotal: <strong>{subtotal.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currency}</strong></p>
-                          <p>{deliveryMethod === 'delivery' ? 'Tarifa de entrega' : 'Entrega'}: <strong>{fee === null ? 'Conversión no disponible' : `${fee.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`}</strong></p>
-                          <p className="font-bold">Total estimado: {fee === null ? 'No disponible' : `${roundMoney(subtotal + fee).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`}</p>
-                        </>
-                      )}
+                      <p className="font-bold text-lg">{isLocalPayment ? 'Total a transferir' : 'Total a pagar'}: {isLocalPayment ? (localTotalCUP === null ? 'No disponible' : `${localTotalCUP.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP`) : (fee === null ? 'No disponible' : `${roundMoney(taxableSubtotal + fee).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`)}</p>
                       <p className="text-xs text-muted-foreground">El servidor calcula y confirma el total definitivo.</p>
                     </div>
                   );
@@ -3136,6 +3129,12 @@ const App = () => {
                 (sum, item) => sum + (Number(item.product?.price) || 0) * (Number(item.quantity) || 0),
                 0
               ));
+              const taxAmount = checkoutPaymentMethod === 'cash' ? 0 : roundMoney(items.reduce((sum, item) => {
+                const rate = item.product?.taxPercent !== undefined && item.product?.taxPercent !== null
+                  ? Number(item.product.taxPercent) : Number(checkoutBusiness?.taxPercent ?? 0);
+                return sum + roundMoney((Number(item.product?.price) || 0) * (Number(item.quantity) || 0) * rate / 100);
+              }, 0));
+              const taxableSubtotal = roundMoney(subtotal + taxAmount);
               const orderCurrency = String(items[0]?.product?.currency || 'CUP').toUpperCase();
               const configuredRate = Number(settings?.usdRate);
               const usdRate = Number.isFinite(configuredRate) && configuredRate > 0
@@ -3148,7 +3147,7 @@ const App = () => {
                 : orderCurrency === 'CUP' ? roundMoney(feeCUP)
                 : ['USD', 'USDT', 'USDC'].includes(orderCurrency) ? roundMoney(feeCUP / usdRate)
                 : null;
-              const total = fee === null ? subtotal : roundMoney(subtotal + fee);
+              const total = fee === null ? taxableSubtotal : roundMoney(taxableSubtotal + fee);
 
               const amount = fee === null ? null
                 : orderCurrency === 'CUP' ? total / usdRate
@@ -5028,6 +5027,9 @@ const CartView = ({ items, onBack, onUpdateQuantity, onRemove, onCheckout, submi
               Pagar con EnZona
             </Button>
             )}
+            <Button size="lg" variant="outline" disabled={submitting || mixedCurrencies || hasUnavailableItems} onClick={() => onCheckout(items, 'cash')} className="border-2 border-emerald-600 text-emerald-700 font-bold">
+              <ShoppingBag className="h-4 w-4 mr-2"/> Pagar en efectivo (sin impuesto)
+            </Button>
           </div>
         </CardContent></Card>
       </>}

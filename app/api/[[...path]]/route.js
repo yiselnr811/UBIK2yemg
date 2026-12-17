@@ -235,6 +235,8 @@ const productSchema = z.object({
   currency: z.enum(['CUP','MLC','USD','EUR','GBP','CAD','MXN','USDT','USDC']).default('CUP'),
   showPublicContact: z.boolean().optional(),
   allowedPaymentMethods: z.array(z.enum(['crypto', 'transfermovil', 'enzona'])).max(3).optional(),
+  // null/omitted inherits the business rate; 0 is an explicit tax exemption.
+  taxPercent: z.number().min(0).max(100).nullable().optional(),
   province: z.string().max(100).optional(),
   municipality: z.string().max(100).optional(),
   address: z.string().max(300).optional(),
@@ -318,7 +320,7 @@ const orderItemSchema = z.object({
 });
 
 const createOrderSchema = z.object({
-  paymentMethod: z.enum(['crypto', 'transfermovil', 'enzona']).optional(),
+  paymentMethod: z.enum(['crypto', 'transfermovil', 'enzona', 'cash']).optional(),
   items: z.array(orderItemSchema).min(1, 'Al menos un producto requerido'),
   shippingName: z.string().min(1).max(100),
   shippingPhone: z.string().min(8).max(20),
@@ -3685,11 +3687,17 @@ async function route(request, method, path) {
       const body = await request.json();
       const allowed = ['name', 'logo', 'description', 'whatsapp', 'telegram', 'sms', 'location', 'instagram', 'facebook',
         'showContactsPublicly', 'province', 'municipality', 'address', 'openingHours', 'closingHours', 'messenger',
-        'businessType', 'country',
+        'businessType', 'country', 'taxPercent',
         'transfermovilEnabled', 'transfermovilNumber', 'transfermovilName', 'transfermovilAccount', 'transfermovilContactPhone', 'transfermovilVerificationPhone',
         'enzonaEnabled', 'enzonaRecipient', 'enzonaCardNumber', 'enzonaPhone'];
       const update = {};
       for (const k of allowed) if (k in body) update[k] = body[k];
+      if ('taxPercent' in body) {
+        if (typeof body.taxPercent !== 'number' || !Number.isFinite(body.taxPercent) || body.taxPercent < 0 || body.taxPercent > 100) {
+          return json({ error: 'El impuesto general debe ser un número entre 0 y 100%.' }, 400);
+        }
+        update.taxPercent = Math.round((body.taxPercent + Number.EPSILON) * 100) / 100;
+      }
 
       // Validar configuración de Transfermóvil y EnZona.
       for (const key of ['transfermovilEnabled', 'enzonaEnabled']) {
@@ -4258,7 +4266,7 @@ async function route(request, method, path) {
         return json({ error: 'Datos inválidos', details: parsed.error.flatten().fieldErrors }, 400);
       }
       const { name, price, description, category, subcategory, stock, image, available, featured, location, currency,
-        allowedPaymentMethods, showPublicContact, province, municipality, address, openingHours, closingHours } = parsed.data;
+        allowedPaymentMethods, taxPercent, showPublicContact, province, municipality, address, openingHours, closingHours } = parsed.data;
 
       const businessForLoc = await db.collection('businesses').findOne({ id: user.businessId });
       const marketplaceSettings = await getSettings(db);
@@ -4335,6 +4343,7 @@ async function route(request, method, path) {
         // Per-product privacy
         showPublicContact: showPublicContact !== false,
         allowedPaymentMethods: selectedPaymentMethods,
+        taxPercent: taxPercent ?? null,
         province: province || '',
         municipality: municipality || '',
         address: address || '',
@@ -4395,6 +4404,12 @@ async function route(request, method, path) {
 
       if (update.price != null) update.price = Number(update.price);
       if (update.stock != null) update.stock = Number(update.stock);
+      if ('taxPercent' in update && update.taxPercent !== null) {
+        if (!Number.isFinite(update.taxPercent) || update.taxPercent < 0 || update.taxPercent > 100) {
+          return json({ error: 'El impuesto del producto debe estar entre 0 y 100%.' }, 400);
+        }
+        update.taxPercent = Math.round((update.taxPercent + Number.EPSILON) * 100) / 100;
+      }
       if (update.currency) update.currency = ['CUP','MLC','USD','EUR','GBP','CAD','MXN','USDT','USDC'].includes(update.currency) ? update.currency : 'CUP';
       if (update.featured && user.plan !== 'premium' && user.role !== 'admin') update.featured = false;
 
@@ -4580,7 +4595,7 @@ return json({ payments: out });
         ? product.allowedPaymentMethods
         : availableBusinessPaymentMethods;
 
-      if (!allowedMethods.includes(paymentMethod)) {
+      if (paymentMethod !== 'cash' && !allowedMethods.includes(paymentMethod)) {
         return json({
           error: `El producto "${product.name}" no admite el método de pago seleccionado.`,
           productId: product.id,
@@ -4629,7 +4644,7 @@ return json({ payments: out });
       }
 
       paymentDetails = { provider: 'enzona', recipient, cardNumber, phone };
-    } else if (paymentMethod !== 'crypto') {
+    } else if (paymentMethod !== 'crypto' && paymentMethod !== 'cash') {
       return json({ error: 'Método de pago no válido.' }, 400);
     }
 
@@ -4672,6 +4687,22 @@ return json({ payments: out });
 
     const orderCurrency = String(currency || 'CUP').toUpperCase();
     const orderSubtotal = roundMoney(Number(subtotal));
+    // Electronic payments are taxable. Cash is always tax-exempt.
+    let taxAmount = 0;
+    if (paymentMethod !== 'cash') {
+      for (const line of orderItems) {
+        const product = productMap[line.productId];
+        const rawRate = product?.taxPercent !== undefined && product?.taxPercent !== null
+          ? Number(product.taxPercent)
+          : Number(business?.taxPercent ?? 0);
+        if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 100) {
+          return json({ error: `La tasa de impuesto configurada para ${line.productName} no es válida.` }, 400);
+        }
+        taxAmount += roundMoney(Number(line.lineTotal) * rawRate / 100);
+      }
+      taxAmount = roundMoney(taxAmount);
+    }
+    const taxableSubtotal = roundMoney(orderSubtotal + taxAmount);
 
     if (!Number.isFinite(orderSubtotal) || orderSubtotal <= 0) {
       return json({ error: 'El subtotal del pedido no es válido.' }, 400);
@@ -4705,7 +4736,7 @@ return json({ payments: out });
     }
 
     // Guardar el importe calculado por el servidor; nunca aceptar la tarifa del cliente.
-    const total = roundMoney(orderSubtotal + deliveryFee);
+    const total = roundMoney(taxableSubtotal + deliveryFee);
 
     let localPaymentAmountCUP = null;
 
@@ -4716,7 +4747,7 @@ return json({ payments: out });
         // Convertir los productos directamente desde su subtotal original.
         // Sumar el domicilio en CUP sin redondearlo previamente en USDT/USDC.
         localPaymentAmountCUP = roundMoney(
-          orderSubtotal * usdRate + deliveryFeeCUP
+          taxableSubtotal * usdRate + deliveryFeeCUP
         );
       } else {
         return json({
@@ -4742,6 +4773,7 @@ return json({ payments: out });
       businessName: business?.name || '',
       items: orderItems,
       subtotal: orderSubtotal,
+      taxAmount,
       total,
       deliveryFeeCUP,
       deliveryFee,

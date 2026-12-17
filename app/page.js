@@ -5487,6 +5487,11 @@ const BuyerDashboard = ({ user, token, showBecomeSeller = false, onBecomeSeller,
                       </div>
                     </div>
 
+                    {order.paymentMethod === 'cash' && order.paymentStatus === 'pending_payment' && (
+                      <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+                        <strong>Pago en efectivo:</strong> paga el total al recibir el pedido o recogerlo en el negocio. Este método está exento de impuesto.
+                      </div>
+                    )}
                     {['transfermovil', 'enzona'].includes(order.paymentMethod) &&
                      order.paymentStatus === 'pending_payment' && (
                       <div className="mt-4 rounded-xl border border-blue-200/80 bg-blue-50/50 p-4 space-y-4 dark:border-blue-900 dark:bg-blue-950/20">

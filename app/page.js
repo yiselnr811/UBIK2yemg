@@ -1137,7 +1137,7 @@ const App = () => {
     name: '', price: '', description: '', category: 'electronica', subcategory: '', stock: 1, image: '',
     available: true, featured: false, location: '', currency: 'CUP',
     showPublicContact: true, province: '', municipality: '', address: '', openingHours: '', closingHours: '',
-    allowedPaymentMethods: [],
+    allowedPaymentMethods: [], taxMode: 'inherit', taxPercent: 0,
   };
   const [productForm, setProductForm] = useState(emptyProduct);
   const [legalOpen, setLegalOpen] = useState(null); // 'privacy' | 'terms' | 'contact'
@@ -1770,13 +1770,19 @@ const App = () => {
       province: p.province || '', municipality: p.municipality || '', address: p.address || '',
       openingHours: p.openingHours || '', closingHours: p.closingHours || '',
       allowedPaymentMethods: Array.isArray(p.allowedPaymentMethods) ? p.allowedPaymentMethods : getAvailableBusinessPaymentMethods(business),
+      taxMode: p.taxPercent === null || p.taxPercent === undefined ? 'inherit' : 'custom',
+      taxPercent: p.taxPercent ?? 0,
     });
     setProductOpen(true);
   };
   const submitProduct = async (e) => {
     e?.preventDefault();
     try {
-      const payload = { ...productForm, price: Number(productForm.price), stock: Number(productForm.stock) };
+      if (productForm.taxMode === 'custom' && String(productForm.taxPercent ?? '').trim() === '') {
+        return toast.error('Introduce una tasa individual válida o selecciona heredar el impuesto general.');
+      }
+      const payload = { ...productForm, price: Number(productForm.price), stock: Number(productForm.stock), taxPercent: productForm.taxMode === 'custom' ? Number(productForm.taxPercent) : null };
+      delete payload.taxMode;
       if (editingProduct) {
         await api(`/products/${editingProduct.id}`, { method: 'PUT', token, body: payload });
         toast.success('Producto actualizado');
@@ -1869,9 +1875,7 @@ const App = () => {
     if (!product?.id || product.available === false || (product.stock != null && (!Number.isFinite(Number(product.stock)) || Number(product.stock) <= 0))) {
       return toast.error('Producto sin stock o no disponible');
     }
-    if (getProductPaymentMethods(product).length === 0) {
-      return toast.error('Este producto no tiene métodos de pago configurados.');
-    }
+    // El efectivo está disponible aunque el negocio no tenga pagos electrónicos.
     setCart((current) => {
       const currentBusiness = current[0]?.product?.businessId;
       if (currentBusiness && product.businessId && currentBusiness !== product.businessId) {
@@ -1980,7 +1984,7 @@ const App = () => {
         }
       }
 
-      if (!['crypto', 'transfermovil', 'enzona'].includes(requestedMethod)) {
+      if (!['crypto', 'transfermovil', 'enzona', 'cash'].includes(requestedMethod)) {
         toast.error('Método de pago no válido.');
         return;
       }
@@ -1999,7 +2003,7 @@ const App = () => {
           ? item.product.allowedPaymentMethods
           : itemBusinessMethods;
 
-        if (!itemBusinessMethods.includes(requestedMethod) || !productMethods.includes(requestedMethod)) {
+        if (requestedMethod !== 'cash' && (!itemBusinessMethods.includes(requestedMethod) || !productMethods.includes(requestedMethod))) {
           toast.error(`El producto "${item.product.name || 'seleccionado'}" no permite ese método de pago.`);
           return;
         }
@@ -2016,7 +2020,7 @@ const App = () => {
         && Boolean(String(businessInfo?.enzonaCardNumber || '').trim())
         && Boolean(String(businessInfo?.enzonaPhone || '').trim());
 
-      if (!hasCrypto && !hasTransfermovil && !hasEnzona) {
+      if (requestedMethod !== 'cash' && !hasCrypto && !hasTransfermovil && !hasEnzona) {
         toast.error('Este negocio no tiene métodos de pago configurados.');
         return;
       }
@@ -2096,7 +2100,7 @@ const App = () => {
       toast.error('Selecciona una red crypto habilitada');
       return;
     }
-    if (!['crypto', 'transfermovil', 'enzona'].includes(checkoutPaymentMethod)) {
+    if (!['crypto', 'transfermovil', 'enzona', 'cash'].includes(checkoutPaymentMethod)) {
       toast.error('Selecciona un método de pago válido');
       return;
     }
@@ -2125,7 +2129,9 @@ const App = () => {
           shippingEmail: recipient.email,
           shippingNotes: checkoutPaymentMethod === 'crypto'
             ? 'Pago con ' + selectedNetwork.currency + ' ' + selectedNetwork.network
-            : 'Pago pendiente de revisión manual: ' + checkoutPaymentMethod,
+            : checkoutPaymentMethod === 'cash'
+              ? 'Pago en efectivo al recibir o recoger el pedido.'
+              : 'Pago pendiente de revisión manual: ' + checkoutPaymentMethod,
           paymentMethod: checkoutPaymentMethod,
           ...(checkoutPaymentMethod === 'crypto' ? {
             cryptoCurrency: selectedNetwork.currency,
@@ -2868,7 +2874,9 @@ const App = () => {
                 ? 'Pago por Transfermóvil'
                 : checkoutPaymentMethod === 'enzona'
                   ? 'Pago por EnZona'
-                  : 'Elige tu criptomoneda y red'}
+                  : checkoutPaymentMethod === 'cash'
+                    ? 'Pago en efectivo'
+                    : 'Elige tu criptomoneda y red'}
             </DialogTitle>
             <DialogDescription>
               Selecciona cómo deseas pagar. El pedido se creará después de confirmar.
@@ -2936,6 +2944,13 @@ const App = () => {
                     (sum, item) => sum + (Number(item.product?.price) || 0) * (Number(item.quantity) || 0),
                     0
                   ));
+                  const electronicPayment = checkoutPaymentMethod !== 'cash';
+                  const taxAmount = electronicPayment ? roundMoney(items.reduce((sum, item) => {
+                    const productRate = item.product?.taxPercent !== undefined && item.product?.taxPercent !== null
+                      ? Number(item.product.taxPercent) : Number(checkoutBusiness?.taxPercent ?? 0);
+                    return sum + roundMoney((Number(item.product?.price) || 0) * (Number(item.quantity) || 0) * productRate / 100);
+                  }, 0)) : 0;
+                  const taxableSubtotal = roundMoney(subtotal + taxAmount);
                   const rateValue = Number(settings?.usdRate);
                   const rate = Number.isFinite(rateValue) && rateValue > 0 ? rateValue : 120;
                   const feeCUP = deliveryMethod === 'delivery'
@@ -2946,9 +2961,9 @@ const App = () => {
                   );
                   const supportedCurrencies = ['USD', 'USDT', 'USDC'];
                   const localSubtotalCUP = currency === 'CUP'
-                    ? subtotal
+                    ? taxableSubtotal
                     : supportedCurrencies.includes(currency)
-                      ? roundMoney(subtotal * rate)
+                      ? roundMoney(taxableSubtotal * rate)
                       : null;
                   const localTotalCUP = localSubtotalCUP !== null &&
                     Number.isFinite(feeCUP) && feeCUP >= 0
@@ -2960,21 +2975,7 @@ const App = () => {
 
                   return (
                     <div className="mb-3 space-y-1 rounded-lg border bg-muted/40 p-3 text-sm" aria-live="polite">
-                      {isLocalPayment ? (
-                        <>
-                          <p>Precio original: <strong>{subtotal.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currency}</strong></p>
-                          <p>Tasa de cambio: <strong>{rate.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP por USD</strong></p>
-                          <p>Subtotal convertido: <strong>{localSubtotalCUP === null ? 'Conversión no disponible' : `${localSubtotalCUP.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP`}</strong></p>
-                          <p>Entrega: <strong>{feeCUP.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP</strong></p>
-                          <p className="font-bold text-green-800">Importe estimado a transferir: {localTotalCUP === null ? 'No disponible' : `${localTotalCUP.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP`}</p>
-                        </>
-                      ) : (
-                        <>
-                          <p>Subtotal: <strong>{subtotal.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currency}</strong></p>
-                          <p>{deliveryMethod === 'delivery' ? 'Tarifa de entrega' : 'Entrega'}: <strong>{fee === null ? 'Conversión no disponible' : `${fee.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`}</strong></p>
-                          <p className="font-bold">Total estimado: {fee === null ? 'No disponible' : `${roundMoney(subtotal + fee).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`}</p>
-                        </>
-                      )}
+                      <p className="font-bold text-lg">{isLocalPayment ? 'Total a transferir' : 'Total a pagar'}: {isLocalPayment ? (localTotalCUP === null ? 'No disponible' : `${localTotalCUP.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP`) : (fee === null ? 'No disponible' : `${roundMoney(taxableSubtotal + fee).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`)}</p>
                       <p className="text-xs text-muted-foreground">El servidor calcula y confirma el total definitivo.</p>
                     </div>
                   );
@@ -3133,6 +3134,12 @@ const App = () => {
                 (sum, item) => sum + (Number(item.product?.price) || 0) * (Number(item.quantity) || 0),
                 0
               ));
+              const taxAmount = checkoutPaymentMethod === 'cash' ? 0 : roundMoney(items.reduce((sum, item) => {
+                const rate = item.product?.taxPercent !== undefined && item.product?.taxPercent !== null
+                  ? Number(item.product.taxPercent) : Number(checkoutBusiness?.taxPercent ?? 0);
+                return sum + roundMoney((Number(item.product?.price) || 0) * (Number(item.quantity) || 0) * rate / 100);
+              }, 0));
+              const taxableSubtotal = roundMoney(subtotal + taxAmount);
               const orderCurrency = String(items[0]?.product?.currency || 'CUP').toUpperCase();
               const configuredRate = Number(settings?.usdRate);
               const usdRate = Number.isFinite(configuredRate) && configuredRate > 0
@@ -3145,7 +3152,7 @@ const App = () => {
                 : orderCurrency === 'CUP' ? roundMoney(feeCUP)
                 : ['USD', 'USDT', 'USDC'].includes(orderCurrency) ? roundMoney(feeCUP / usdRate)
                 : null;
-              const total = fee === null ? subtotal : roundMoney(subtotal + fee);
+              const total = fee === null ? taxableSubtotal : roundMoney(taxableSubtotal + fee);
 
               const amount = fee === null ? null
                 : orderCurrency === 'CUP' ? total / usdRate
@@ -4583,7 +4590,7 @@ const ProductDetail = ({ t, product, onBack, onBusiness, favorites, toggleFav, o
             )}
 
             {/* Las opciones de compra no dependen de los canales de contacto. */}
-            {product.available !== false && (product.stock == null || Number(product.stock) > 0) && getProductPaymentMethods(product).length > 0 && (
+            {product.available !== false && (product.stock == null || Number(product.stock) > 0) && (
               <Button onClick={() => onAddToCart?.(product)} className="w-full h-12 rounded-xl mt-4 border border-[#00A86B] text-[#00A86B] font-bold" variant="outline">
                 <ShoppingBag className="h-5 w-5 mr-2" /> Añadir al carrito
               </Button>
@@ -4611,6 +4618,13 @@ const ProductDetail = ({ t, product, onBack, onBusiness, favorites, toggleFav, o
               >
                 <CreditCard className="h-5 w-5" />
                 Pagar con Transfermóvil
+              </Button>
+            )}
+            {product.available !== false && (product.stock == null || Number(product.stock) > 0) && (
+              <Button onClick={() => startCryptoCheckout(product, 'cash')} disabled={checkoutSubmitting} variant="outline"
+                className="w-full h-14 rounded-xl mt-3 border-2 border-emerald-600 text-emerald-700 hover:bg-emerald-50 font-bold flex items-center justify-center gap-2"
+                aria-label="Pagar en efectivo">
+                <ShoppingBag className="h-5 w-5" /> Pagar en efectivo
               </Button>
             )}
             {product.available !== false && (product.stock == null || Number(product.stock) > 0) && getProductPaymentMethods(product).includes('enzona') && (
@@ -5018,6 +5032,9 @@ const CartView = ({ items, onBack, onUpdateQuantity, onRemove, onCheckout, submi
               Pagar con EnZona
             </Button>
             )}
+            <Button size="lg" variant="outline" disabled={submitting || mixedCurrencies || hasUnavailableItems} onClick={() => onCheckout(items, 'cash')} className="border-2 border-emerald-600 text-emerald-700 font-bold">
+              <ShoppingBag className="h-4 w-4 mr-2"/> Pagar en efectivo (sin impuesto)
+            </Button>
           </div>
         </CardContent></Card>
       </>}
@@ -5470,6 +5487,11 @@ const BuyerDashboard = ({ user, token, showBecomeSeller = false, onBecomeSeller,
                       </div>
                     </div>
 
+                    {order.paymentMethod === 'cash' && order.paymentStatus === 'pending_payment' && (
+                      <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+                        <strong>Pago en efectivo:</strong> paga el total al recibir el pedido o recogerlo en el negocio. Este método está exento de impuesto.
+                      </div>
+                    )}
                     {['transfermovil', 'enzona'].includes(order.paymentMethod) &&
                      order.paymentStatus === 'pending_payment' && (
                       <div className="mt-4 rounded-xl border border-blue-200/80 bg-blue-50/50 p-4 space-y-4 dark:border-blue-900 dark:bg-blue-950/20">
@@ -6069,6 +6091,7 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
   const [businessDescription, setBusinessDescription] = React.useState(business?.description || '');
   const [businessLocation, setBusinessLocation] = React.useState(business?.location || '');
   const [businessDeliveryFeeCUP, setBusinessDeliveryFeeCUP] = React.useState(String(business?.deliveryFeeCUP ?? 0));
+  const [businessTaxPercent, setBusinessTaxPercent] = React.useState(String(business?.taxPercent ?? 0));
   const [transfermovilEnabled, setTransfermovilEnabled] = React.useState(business?.transfermovilEnabled === true);
   const [transfermovilNumber, setTransfermovilNumber] = React.useState(business?.transfermovilNumber || '');
   const [transfermovilName, setTransfermovilName] = React.useState(business?.transfermovilName || '');
@@ -6352,6 +6375,11 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
     if (!business?.id || businessSaving) return;
 
     const fee = Number(businessDeliveryFeeCUP);
+    const taxRate = Number(businessTaxPercent);
+    if (String(businessTaxPercent).trim() === '' || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
+      setBusinessMessage('El impuesto general debe estar entre 0 y 100%.');
+      return;
+    }
     if (
       business?.deliveryEnabled === true &&
       (!Number.isFinite(fee) || fee < 0 || fee > 1000000)
@@ -6369,6 +6397,7 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
         body: {
           description: businessDescription,
           location: businessLocation,
+          taxPercent: Math.round((taxRate + Number.EPSILON) * 100) / 100,
           ...(business?.deliveryEnabled === true
             ? { deliveryFeeCUP: Math.round((fee + Number.EPSILON) * 100) / 100 }
             : {})
@@ -6639,6 +6668,11 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
         className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 bg-background px-3 py-2 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 focus-visible:ring-offset-1"
         placeholder="Describe tu negocio y lo que ofreces"
       />
+    </label>
+    <label className="block text-sm font-medium">
+      Impuesto general para pagos electrónicos (%)
+      <input type="number" min="0" max="100" step="0.01" inputMode="decimal" value={businessTaxPercent} onChange={(event) => setBusinessTaxPercent(event.target.value)} className="mt-1 w-full rounded-lg border border-gray-300 bg-background px-3 py-3 text-base" />
+      <span className="mt-1 block text-xs text-muted-foreground">Se aplica a los productos que heredan esta tasa. Una tasa individual del producto, incluso 0%, tiene prioridad. Efectivo exento.</span>
     </label>
     <label className="block text-sm font-medium">
       Ubicación del negocio
@@ -8624,6 +8658,18 @@ const ProductDialog = ({ open, onOpenChange, editing, form, setForm, onSubmit, o
             </Select>
           </div>
         </div>
+        <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+          <Label>Impuesto del producto</Label>
+          <Select value={form.taxMode || 'inherit'} onValueChange={(v) => setForm({ ...form, taxMode: v })}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="inherit">Usar impuesto general del negocio</SelectItem>
+              <SelectItem value="custom">Definir tasa propia</SelectItem>
+            </SelectContent>
+          </Select>
+          {form.taxMode === 'custom' && <Input aria-label="Impuesto individual del producto (%)" type="number" min="0" max="100" step="0.01" value={form.taxPercent ?? 0} onChange={(e) => setForm({ ...form, taxPercent: e.target.value })} />}
+          <p className="text-xs text-muted-foreground">La tasa individual sustituye la general. Puedes indicar 0% para eximir este producto en pagos electrónicos. El efectivo nunca lleva impuesto.</p>
+        </div>
         <div>
           <Label htmlFor="product-stock">Unidades disponibles</Label>
           <Input
@@ -9122,6 +9168,33 @@ const ManualPaymentCheckout = ({ order, token, onOrderUpdate, onCancel, onBack }
       : '—';
   };
 
+  if (method === 'cash') {
+    return (
+      <section className="container mx-auto max-w-2xl px-4 py-8">
+        <Button variant="ghost" onClick={onBack} className="mb-4"><ArrowLeft className="mr-2 h-4 w-4" /> Volver</Button>
+        <Card className="overflow-hidden shadow-xl">
+          <div className="brand-gradient p-6 text-center text-white">
+            <h1 className="mb-2 text-2xl font-bold">Pedido con pago en efectivo</h1>
+            <p>Pedido #{String(order.id || '').slice(0, 8).toUpperCase()}</p>
+          </div>
+          <CardContent className="space-y-4 p-6">
+            <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-emerald-900">
+              <p className="font-semibold">Paga en efectivo al recibir o recoger tu pedido.</p>
+              <p className="mt-1 text-sm">No se aplica impuesto a los pagos en efectivo.</p>
+            </div>
+            <div className="rounded-lg border p-4">
+              <p className="text-sm text-muted-foreground">Total a pagar</p>
+              <p className="text-2xl font-bold">{formatTotal(order.total, order.currency)}</p>
+              <p className="mt-2 text-sm">Entrega: {order.deliveryMethod === 'delivery' ? 'A domicilio' : 'Recogida en el negocio'}</p>
+              <p className="text-sm">Estado: pendiente de pago en efectivo</p>
+            </div>
+            <Button onClick={onCancel} className="w-full">Volver al inicio</Button>
+          </CardContent>
+        </Card>
+      </section>
+    );
+  }
+
   return (
     <section className="container mx-auto max-w-2xl px-4 py-8">
       <Button variant="ghost" onClick={onBack} className="mb-4">
@@ -9157,12 +9230,6 @@ const ManualPaymentCheckout = ({ order, token, onOrderUpdate, onCancel, onBack }
                 No realices la transferencia. Vuelve atrás e intenta crear el pedido nuevamente.
               </p>
             )}
-            {localPaymentAmountCUP != null &&
-              orderCurrency !== 'CUP' && (
-                <p className="text-sm text-muted-foreground">
-                  Importe original del pedido: {formatTotal(order.total, order.currency)}
-                </p>
-              )}
             {method === 'transfermovil' ? (
               <>
                 <p><strong>Tarjeta receptora:</strong> {details.recipientNumber || 'No disponible'}</p>

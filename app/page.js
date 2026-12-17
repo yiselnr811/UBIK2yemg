@@ -4585,7 +4585,7 @@ const ProductDetail = ({ t, product, onBack, onBusiness, favorites, toggleFav, o
             )}
 
             {/* Las opciones de compra no dependen de los canales de contacto. */}
-            {product.available !== false && (product.stock == null || Number(product.stock) > 0) && getProductPaymentMethods(product).length > 0 && (
+            {product.available !== false && (product.stock == null || Number(product.stock) > 0) && (
               <Button onClick={() => onAddToCart?.(product)} className="w-full h-12 rounded-xl mt-4 border border-[#00A86B] text-[#00A86B] font-bold" variant="outline">
                 <ShoppingBag className="h-5 w-5 mr-2" /> Añadir al carrito
               </Button>
@@ -9220,12 +9220,6 @@ const ManualPaymentCheckout = ({ order, token, onOrderUpdate, onCancel, onBack }
                 No realices la transferencia. Vuelve atrás e intenta crear el pedido nuevamente.
               </p>
             )}
-            {localPaymentAmountCUP != null &&
-              orderCurrency !== 'CUP' && (
-                <p className="text-sm text-muted-foreground">
-                  Importe original del pedido: {formatTotal(order.total, order.currency)}
-                </p>
-              )}
             {method === 'transfermovil' ? (
               <>
                 <p><strong>Tarjeta receptora:</strong> {details.recipientNumber || 'No disponible'}</p>

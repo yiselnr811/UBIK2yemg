@@ -8109,7 +8109,17 @@ const AdminDashboard = ({ t, data, settings, setSettings, onApprove, onReject, o
                     {u.suspended && <Badge variant="destructive">suspendido</Badge>}
                   </div>
                   <div className="text-sm text-muted-foreground break-words [overflow-wrap:anywhere]">
-                    {u.business ? `🏪 ${u.business.name}` : '🛍️ Sin negocio'} · Plan: <b>{u.plan}</b> · {u.name || '—'}
+                    {u.business ? (
+                      <div className="space-y-1">
+                        <div>🏪 {u.business.name || 'Negocio sin nombre'} · {u.business.location || u.business.address || 'Ubicación no indicada'}</div>
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                          <span>Impuesto: <b>{Number(u.business.taxPercent || 0)}%</b></span>
+                          <span>Ventas: <b>{u.business.sellingApproved === true ? 'Autorizadas' : 'No autorizadas'}</b></span>
+                          <span>Verificación: <b>{u.business.verified === true ? 'Verificado' : 'Pendiente'}</b></span>
+                          <span>Entregas: <b>{u.business.deliveryEnabled === true ? 'Habilitadas' : 'Deshabilitadas'}</b></span>
+                        </div>
+                      </div>
+                    ) : '🛍️ Sin negocio'} · Plan: <b>{u.plan}</b> · {u.name || '—'}
                     {u.business && (
                       <div className="mt-1 flex flex-wrap items-center gap-2">
                         {u.business.verified ? (
@@ -8136,9 +8146,9 @@ const AdminDashboard = ({ t, data, settings, setSettings, onApprove, onReject, o
                       <SelectItem value="premium">Premium</SelectItem>
                     </SelectContent>
                   </Select>
-                  {showBusinessEditControls && u.business && (
+                  {u.business && (
                     <Button size="sm" variant="outline" onClick={() => setEditBiz(u.business)}>
-                      <Pencil className="h-3 w-3 mr-1" /> Editar negocio
+                      <Pencil className="h-3 w-3 mr-1" /> Consultar / editar negocio
                     </Button>
                   )}
                   <Button size="sm" variant="outline" onClick={() => onUpdateUser(u.id, { suspended: !u.suspended })}>

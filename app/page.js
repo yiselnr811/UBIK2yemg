@@ -7737,7 +7737,6 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
 // ============ ADMIN ============
 const AdminDashboard = ({ t, data, settings, setSettings, onApprove, onReject, onUpdateOrder, onUpdateUser, onDeleteUser, onUpdateBusiness, onDeleteBusiness, onDeleteProduct, onResolveReport, onSaveSettings, savingSettings, tab, setTab, onRefresh, compressLogo, businessTypes, onApproveCryptoInvoice, onRejectCryptoInvoice, rejectCryptoInvoiceId, setRejectCryptoInvoiceId, rejectCryptoReason, setRejectCryptoReason, getOrderStatusLabel, onReviewCarrier, onRevokeSmsGatewayDevice }) => {
   const [editBiz, setEditBiz] = useState(null);
-  const [showBusinessEditControls, setShowBusinessEditControls] = useState(false);
   const payments = Array.isArray(data?.payments) ? data.payments.filter(Boolean) : [];
   const users = Array.isArray(data?.users) ? data.users.filter(Boolean) : [];
   const products = Array.isArray(data?.products) ? data.products.filter(Boolean) : [];
@@ -8076,28 +8075,6 @@ const AdminDashboard = ({ t, data, settings, setSettings, onApprove, onReject, o
         </TabsContent>
 
         <TabsContent value="users" className="mt-4 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border p-3 sm:p-4">
-            <div>
-              <h3 className="font-semibold">Editar negocios</h3>
-              <p className="text-sm text-muted-foreground">
-                Los controles de edición permanecen ocultos hasta que los necesites.
-              </p>
-            </div>
-            <Button
-              type="button"
-              size="sm" className="min-h-11 w-full sm:w-auto"
-              variant={showBusinessEditControls ? "default" : "outline"}
-              aria-label={showBusinessEditControls ? "Ocultar edición de negocios" : "Mostrar edición de negocios"}
-              aria-expanded={showBusinessEditControls}
-              onClick={() => {
-                if (showBusinessEditControls) setEditBiz(null);
-                setShowBusinessEditControls((visible) => !visible);
-              }}
-            >
-              <Pencil className="mr-2 h-4 w-4" />
-              {showBusinessEditControls ? "Ocultar" : "Editar negocios"}
-            </Button>
-          </div>
           {users.map((u) => (
             <Card key={u.id}>
               <CardContent className="p-3 sm:p-4 flex flex-col md:flex-row gap-3 md:items-center">

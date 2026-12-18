@@ -7872,7 +7872,7 @@ function sanitizeBuyerOrder(order) {
         'transfermovilEnabled', 'transfermovilNumber', 'transfermovilName',
         'transfermovilAccount', 'transfermovilContactPhone', 'transfermovilVerificationPhone',
         'enzonaEnabled', 'enzonaRecipient', 'enzonaCardNumber', 'enzonaPhone',
-        'cryptoEnabled', 'deliveryFeeCUP'
+        'cryptoEnabled', 'deliveryFeeCUP', 'taxPercent'
       ];
       const update = {};
       for (const k of allowed) if (k in body) update[k] = body[k];
@@ -7899,6 +7899,14 @@ function sanitizeBuyerOrder(order) {
           return json({ error: `El campo ${key} no es válido o supera ${maxLength} caracteres.` }, 400);
         }
         update[key] = body[key].trim();
+      }
+
+      if ('taxPercent' in body) {
+        const rate = Number(body.taxPercent);
+        if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+          return json({ error: 'El impuesto general debe estar entre 0 y 100%.' }, 400);
+        }
+        update.taxPercent = Math.round((rate + Number.EPSILON) * 100) / 100;
       }
 
       if ('deliveryFeeCUP' in body) {

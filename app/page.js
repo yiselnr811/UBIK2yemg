@@ -2875,11 +2875,11 @@ const App = () => {
                 : checkoutPaymentMethod === 'enzona'
                   ? 'Pago por EnZona'
                   : checkoutPaymentMethod === 'cash'
-                    ? 'Pago en efectivo'
+                    ? 'Pago por físico'
                     : 'Elige tu criptomoneda y red'}
             </DialogTitle>
             <DialogDescription>
-              Selecciona cómo deseas pagar. El pedido se creará después de confirmar.
+              {checkoutPaymentMethod === 'cash' ? 'Pago por físico: pagarás directamente al recibir o recoger tu pedido.' : 'Selecciona cómo deseas pagar. El pedido se creará después de confirmar.'}
             </DialogDescription>
           </DialogHeader>
           <div className="max-h-[70vh] space-y-4 overflow-y-auto py-2 pr-1">
@@ -4623,8 +4623,8 @@ const ProductDetail = ({ t, product, onBack, onBusiness, favorites, toggleFav, o
             {product.available !== false && (product.stock == null || Number(product.stock) > 0) && (
               <Button onClick={() => startCryptoCheckout(product, 'cash')} disabled={checkoutSubmitting} variant="outline"
                 className="w-full h-14 rounded-xl mt-3 border-2 border-emerald-600 text-emerald-700 hover:bg-emerald-50 font-bold flex items-center justify-center gap-2"
-                aria-label="Pagar en efectivo">
-                <ShoppingBag className="h-5 w-5" /> Pagar en efectivo
+                aria-label="Pago por físico">
+                <ShoppingBag className="h-5 w-5" /> Pago por físico
               </Button>
             )}
             {product.available !== false && (product.stock == null || Number(product.stock) > 0) && getProductPaymentMethods(product).includes('enzona') && (
@@ -5033,7 +5033,7 @@ const CartView = ({ items, onBack, onUpdateQuantity, onRemove, onCheckout, submi
             </Button>
             )}
             <Button size="lg" variant="outline" disabled={submitting || mixedCurrencies || hasUnavailableItems} onClick={() => onCheckout(items, 'cash')} className="border-2 border-emerald-600 text-emerald-700 font-bold">
-              <ShoppingBag className="h-4 w-4 mr-2"/> Pagar en efectivo (sin impuesto)
+              <ShoppingBag className="h-4 w-4 mr-2"/> Pago por físico
             </Button>
           </div>
         </CardContent></Card>
@@ -5489,7 +5489,7 @@ const BuyerDashboard = ({ user, token, showBecomeSeller = false, onBecomeSeller,
 
                     {order.paymentMethod === 'cash' && order.paymentStatus === 'pending_payment' && (
                       <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-                        <strong>Pago en efectivo:</strong> paga el total al recibir el pedido o recogerlo en el negocio. Este método está exento de impuesto.
+                        <strong>Pago por físico:</strong> paga el total directamente al recibir el pedido o recogerlo en el negocio. No se añade impuesto a esta modalidad.
                       </div>
                     )}
                     {['transfermovil', 'enzona'].includes(order.paymentMethod) &&
@@ -9635,6 +9635,7 @@ const BusinessEditDialog = ({ biz, onClose, onSave, compressLogo, businessTypes 
         cryptoEnabled: false, // requiere activación administrativa
         province: '', municipality: '', address: '', openingHours: '', closingHours: '', messenger: '',
         commissionRateBps: 300,
+        taxPercent: 0,
         ...biz,
       });
     }
@@ -9652,6 +9653,10 @@ const BusinessEditDialog = ({ biz, onClose, onSave, compressLogo, businessTypes 
     if (saving) return;
     if (!Number.isInteger(Number(form.commissionRateBps)) || Number(form.commissionRateBps) < 0 || Number(form.commissionRateBps) > 3000) {
       toast.error('La comisión debe estar entre 0 % y 30 %.');
+      return;
+    }
+    if (!Number.isFinite(Number(form.taxPercent)) || Number(form.taxPercent) < 0 || Number(form.taxPercent) > 100) {
+      toast.error('El impuesto general debe estar entre 0 % y 100 %.');
       return;
     }
     if (hidingContacts && missing.length) {
@@ -9862,6 +9867,20 @@ const BusinessEditDialog = ({ biz, onClose, onSave, compressLogo, businessTypes 
             </div>
           </div>
 
+          <div className="rounded-md border border-border bg-muted/30 p-3 space-y-2">
+            <Label>Impuesto general del negocio (%)</Label>
+            <Input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={form.taxPercent ?? 0}
+              onChange={(e) => setForm({ ...form, taxPercent: e.target.value === '' ? '' : Number(e.target.value) })}
+            />
+            <p className="text-[11px] text-muted-foreground">
+              Se aplica a pagos electrónicos. El pago por físico permanece exento.
+            </p>
+          </div>
           <div className="rounded-md border border-border bg-muted/30 p-3 space-y-2">
             <Label>Comisión por venta (%)</Label>
             <Input

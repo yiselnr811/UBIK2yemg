@@ -7818,8 +7818,25 @@ function sanitizeBuyerOrder(order) {
       const bizs = await db
         .collection('businesses')
         .find(
-          { id: { $in: users.map((u) => u.businessId) } },
-          { projection: { id: 1, name: 1, deliveryEnabled: 1, verified: 1, verifiedAt: 1, verifiedBy: 1, cryptoEnabled: 1 } }
+          { id: { $in: users.map((u) => u.businessId).filter(Boolean) } },
+          {
+            projection: {
+              _id: 0,
+              id: 1, name: 1, logo: 1, description: 1,
+              whatsapp: 1, telegram: 1, sms: 1, location: 1,
+              instagram: 1, facebook: 1, messenger: 1,
+              businessType: 1, country: 1, province: 1, municipality: 1,
+              address: 1, openingHours: 1, closingHours: 1,
+              showContactsPublicly: 1, sellingApproved: 1,
+              transfermovilEnabled: 1, transfermovilNumber: 1,
+              transfermovilName: 1, transfermovilAccount: 1,
+              transfermovilContactPhone: 1, transfermovilVerificationPhone: 1,
+              enzonaEnabled: 1, enzonaRecipient: 1, enzonaCardNumber: 1, enzonaPhone: 1,
+              cryptoEnabled: 1, deliveryFeeCUP: 1, taxPercent: 1,
+              commissionRateBps: 1, verified: 1, verifiedAt: 1,
+              verifiedBy: 1, deliveryEnabled: 1
+            }
+          }
         )
         .toArray();
       const bm = Object.fromEntries(bizs.map((b) => [b.id, b]));

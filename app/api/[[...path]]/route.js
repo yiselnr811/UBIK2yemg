@@ -7725,15 +7725,28 @@ function sanitizeBuyerOrder(order) {
     }
 
     if (path[2] === 'review' && method === 'GET') {
-      const [advertisers, payments, campaigns, payouts, brandCampaigns, commissions] = await Promise.all([
+      const [advertisers, payments, campaigns, payouts, brandCampaigns, commissions, affiliateProfiles] = await Promise.all([
         db.collection('advertisers').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('monetization_payments').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('ad_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('affiliate_payouts').find({ status: { $in: ['pending_review', 'approved'] } }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('brand_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('affiliate_commissions').find({ status: 'pending' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('affiliate_profiles').find({}, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(500).toArray(),
       ]);
-      return json({ advertisers, payments, campaigns, payouts, brandCampaigns, commissions });
+      const affiliateUsers = affiliateProfiles.length
+        ? await db.collection('users').find(
+          { id: { $in: affiliateProfiles.map((profile) => profile.userId) } },
+          { projection: { _id: 0, id: 1, email: 1, name: 1 } }
+        ).toArray()
+        : [];
+      const affiliateUserById = new Map(affiliateUsers.map((affiliateUser) => [affiliateUser.id, affiliateUser]));
+      const affiliates = affiliateProfiles.map((profile) => ({
+        ...profile,
+        email: affiliateUserById.get(profile.userId)?.email || '',
+        name: affiliateUserById.get(profile.userId)?.name || '',
+      }));
+      return json({ advertisers, payments, campaigns, payouts, brandCampaigns, commissions, affiliateProfiles: affiliates });
     }
 
     if (path[2] === 'advertisers' && path[3] && method === 'PUT') {

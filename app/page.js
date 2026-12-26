@@ -1183,7 +1183,6 @@ const App = () => {
   const getOrderStatusLabel = (status) => {
     const labels = {
       es: {
-        cancelled: 'Cancelado',
         pending_payment: 'Pago pendiente',
         paid: 'Pagado',
         auto_approved: 'Pago aprobado',
@@ -7769,6 +7768,7 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
 
 const AffiliateAdminPanel = () => {
   const [rates, setRates] = useState({ marketplaceBps: 200, advertisingBps: 1000, brandCampaignBps: 1000 });
+  const [features, setFeatures] = useState({ affiliatesEnabled: true, advertisingEnabled: true, brandCampaignsEnabled: true });
   const [review, setReview] = useState({ affiliateProfiles: [], commissions: [], payouts: [] });
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -7795,6 +7795,7 @@ const AffiliateAdminPanel = () => {
         request('admin/monetization/review'),
       ]);
       setRates(settings.rates || { marketplaceBps: 200, advertisingBps: 1000, brandCampaignBps: 1000 });
+      setFeatures({ affiliatesEnabled: true, advertisingEnabled: true, brandCampaignsEnabled: true, ...(settings.features || {}) });
       setReview({
         affiliateProfiles: queues.affiliateProfiles || [],
         commissions: queues.commissions || [],
@@ -7826,6 +7827,19 @@ const AffiliateAdminPanel = () => {
     }
   };
 
+  const saveFeatures = async (nextFeatures) => {
+    setSaving(true);
+    setFeatures(nextFeatures);
+    try {
+      const result = await request('admin/monetization/settings', { method: 'PUT', body: { features: nextFeatures } });
+      setFeatures({ affiliatesEnabled: true, advertisingEnabled: true, brandCampaignsEnabled: true, ...(result.features || nextFeatures) });
+      setMessage('Controles de monetización guardados. Los datos y saldos existentes se conservan.');
+    } catch (error) {
+      setMessage(error.message);
+      await refresh();
+    } finally { setSaving(false); }
+  };
+
   const reviewItem = async (kind, id, status) => {
     try {
       await request('admin/monetization/' + kind + '/' + encodeURIComponent(id), {
@@ -7852,6 +7866,19 @@ const AffiliateAdminPanel = () => {
               <p className="text-sm text-muted-foreground">Los porcentajes se guardan en la configuración central del programa y se aplican a las nuevas comisiones.</p>
             </div>
             <Button type="button" variant="outline" onClick={refresh} disabled={loading}>Actualizar</Button>
+          </div>
+          <div className="rounded-xl border border-border p-3 space-y-3">
+            <div><h3 className="font-semibold">Activar o desactivar modalidades</h3><p className="text-xs text-muted-foreground">Desactivar bloquea nuevas altas, campañas y comisiones futuras. No borra perfiles, registros ni saldos ya generados.</p></div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {[
+                ['affiliatesEnabled', 'Programa de afiliados'],
+                ['advertisingEnabled', 'Publicidad contratada'],
+                ['brandCampaignsEnabled', 'Campañas de marcas'],
+              ].map(([key, label]) => <label key={key} className="flex items-center gap-2 rounded-lg border border-border p-3 text-sm cursor-pointer">
+                <input type="checkbox" className="h-5 w-5" checked={!!features[key]} disabled={saving || loading} onChange={(e) => saveFeatures({ ...features, [key]: e.target.checked })}/>
+                <span>{label}<strong className="block">{features[key] ? 'Activa' : 'Desactivada'}</strong></span>
+              </label>)}
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div><Label>Marketplace (%)</Label><Input type="number" min="0" max="30" step="0.01" value={pct(rates.marketplaceBps)} onChange={(e) => setPct('marketplaceBps', e.target.value)} /></div>

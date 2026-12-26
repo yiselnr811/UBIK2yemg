@@ -7712,6 +7712,17 @@ function sanitizeBuyerOrder(order) {
       return json({ commission: { ...commission, _id: undefined } }, 201);
     }
 
+    if (path[2] === 'brand-campaigns' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña de marca inválido.' }, 400);
+      const campaign = await db.collection('brand_campaigns').findOne({ id: path[3] });
+      if (!campaign) return json({ error: 'Campaña de marca no encontrada.' }, 404);
+      if (body.status === 'active' && campaign.paymentStatus !== 'verified') return json({ error: 'No se puede activar una campaña de marca sin pago verificado.' }, 409);
+      const now = new Date().toISOString();
+      await db.collection('brand_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500), updatedAt: now } });
+      return json({ ok: true, status: body.status });
+    }
+
     if (path[2] === 'commissions' && path[3] && method === 'PUT') {
       const body = await request.json();
       if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de comisión inválido.' }, 400);

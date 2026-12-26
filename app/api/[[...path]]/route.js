@@ -9377,7 +9377,7 @@ function sanitizeBuyerOrder(order) {
   }
 
   if (path[0] === 'brand-campaigns' && !path[1] && method === 'GET') {
-    const campaigns = await db.collection('brand_campaigns').find({ status: 'active' }, { projection: { _id: 0, advertiserId: 0, ownerUserId: 0, adminNote: 0 } }).sort({ createdAt: -1 }).limit(50).toArray();
+    const campaigns = await db.collection('brand_campaigns').find({ status: 'active' }, { projection: { _id: 0, advertiserId: 0, ownerUserId: 0, adminNote: 0, affiliateAttribution: 0 } }).sort({ createdAt: -1 }).limit(50).toArray();
     return json({ campaigns });
   }
 

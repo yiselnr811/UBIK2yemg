@@ -305,7 +305,8 @@ const TRANSLATIONS = {
 
       preparingOrder: 'Preparando pedido',
       shipped: 'Enviado',
-      delivered: 'Entregado'
+      delivered: 'Entregado',
+      markPreparing: 'Preparando', markOnWay: 'En camino', markDelivered: 'Marcar entregado', cancelOrder: 'Cancelar pedido', confirmCancelOrder: '¿Cancelar este pedido? Si ya fue pagado, no se realizará un reembolso automático; deberás gestionarlo por separado.', orderUpdated: 'Pedido actualizado'
     },
   en: {
     slogan: 'All in one place.',
@@ -487,7 +488,8 @@ const TRANSLATIONS = {
 
       preparingOrder: 'Preparing order',
       shipped: 'Shipped',
-      delivered: 'Delivered'
+      delivered: 'Delivered',
+      markPreparing: 'Preparing', markOnWay: 'On the way', markDelivered: 'Mark delivered', cancelOrder: 'Cancel order', confirmCancelOrder: 'Cancel this order? If it has been paid, no automatic refund will be issued; you must handle the refund separately.', orderUpdated: 'Order updated'
     },
   it: {
     slogan: 'Tutto in un solo posto.',
@@ -669,7 +671,8 @@ const TRANSLATIONS = {
 
       preparingOrder: "Preparazione dell'ordine",
       shipped: 'Spedito',
-      delivered: 'Consegnato'
+      delivered: 'Consegnato',
+      markPreparing: 'In preparazione', markOnWay: 'In consegna', markDelivered: 'Segna come consegnato', cancelOrder: 'Annulla ordine', confirmCancelOrder: 'Annullare questo ordine? Se è già stato pagato, non verrà emesso alcun rimborso automatico; dovrai gestirlo separatamente.', orderUpdated: 'Ordine aggiornato'
     },
   ru: {
     slogan: 'Всё в одном месте.',
@@ -851,7 +854,8 @@ const TRANSLATIONS = {
 
       preparingOrder: 'Заказ готовится',
       shipped: 'Отправлен',
-      delivered: 'Доставлен'
+      delivered: 'Доставлен',
+      markPreparing: 'Готовится', markOnWay: 'В пути', markDelivered: 'Отметить доставленным', cancelOrder: 'Отменить заказ', confirmCancelOrder: 'Отменить этот заказ? Если он уже оплачен, автоматический возврат не выполняется; возврат нужно оформить отдельно.', orderUpdated: 'Заказ обновлён'
     },
 };
 const FLAGS = { es: '🇪🇸', en: '🇬🇧', it: '🇮🇹', ru: '🇷🇺' };
@@ -2350,45 +2354,25 @@ const App = () => {
     }
   };
 
-  const adminUpdateOrder = async (order) => {
+  const adminUpdateOrder = async (order, status) => {
     const allowed = ['processing', 'shipped', 'delivered', 'cancelled'];
-    const currentShippingStatus = allowed.includes(order.shippingStatus)
-      ? order.shippingStatus
-      : 'processing';
-    const status = prompt(
-      t.newOrderStatusPrompt + '\n' + allowed.join(', '),
-      currentShippingStatus
-    );
-    if (status === null) return;
-    if (!allowed.includes(status.trim())) {
-      toast.error(t.invalidStatusMessage);
-      return;
-    }
-
-    const isCancellation = status.trim() === 'cancelled';
-    if (isCancellation && !window.confirm('¿Cancelar este pedido? El cliente verá el estado Cancelado. Si ya fue pagado, esta acción NO realiza un reembolso automático; debes gestionar el reembolso por separado.')) return;
-    const trackingNumber = isCancellation ? (order.trackingNumber || '') : prompt(t.trackingNumber + ':', order.trackingNumber || '');
-    if (trackingNumber === null) return;
-    const trackingCarrier = isCancellation ? (order.trackingCarrier || '') : prompt(t.carrierLabel + ':', order.trackingCarrier || '');
-    if (trackingCarrier === null) return;
-    const adminNotes = prompt(isCancellation ? 'Motivo de cancelación (visible en historial administrativo):' : 'Notas administrativas:', order.adminNotes || '');
-    if (adminNotes === null) return;
-
+    if (!allowed.includes(status)) return;
+    if (status === 'cancelled' && !window.confirm(t.confirmCancelOrder)) return;
     try {
       await api(`/admin/orders/${order.id}`, {
         method: 'PUT',
         token,
         body: {
-          status: status.trim(),
-          trackingNumber: trackingNumber.trim(),
-          trackingCarrier: trackingCarrier.trim(),
-          adminNotes: adminNotes.trim(),
+          status,
+          trackingNumber: order.trackingNumber || '',
+          trackingCarrier: order.trackingCarrier || '',
+          adminNotes: order.adminNotes || '',
         },
       });
-      toast.success('Pedido actualizado');
+      toast.success(t.orderUpdated);
       await loadAdmin();
     } catch (e) {
-      toast.error('No se pudo actualizar el pedido: ' + e.message);
+      toast.error(e.message || t.trackingSaveError);
     }
   };
 
@@ -7520,27 +7504,62 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
                   )}
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-1">
+                    <div className="space-y-2 sm:col-span-2">
                       <Label>{t.shippingStatus}</Label>
-                      <select
-                        className="min-h-12 w-full rounded-lg border border-input bg-background px-3 py-2 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 focus-visible:ring-offset-1"
-                        value={form.status || currentStatus}
-                        disabled={!paid || saving}
-                        onChange={(e) => setSellerOrderForms((old) => ({
-                          ...old,
-                          [order.id]: { ...old[order.id], status: e.target.value }
-                        }))}
-                      >
+                      <div className="flex flex-wrap gap-2">
                         {availableStatuses.map((statusOption) => (
-                          <option key={statusOption} value={statusOption}>
+                          <Button
+                            key={statusOption}
+                            type="button"
+                            size="sm"
+                            variant={(form.status || currentStatus) === statusOption ? 'default' : 'outline'}
+                            className="min-h-11"
+                            disabled={!paid || saving}
+                            onClick={async () => {
+                              if (!paid || saving) return;
+                              setSellerOrderSaving((old) => ({ ...old, [order.id]: true }));
+                              setSellerOrderMessage((old) => ({ ...old, [order.id]: null }));
+                              try {
+                                await api(`/seller/orders/${encodeURIComponent(order.id)}`, {
+                                  method: 'PUT',
+                                  token,
+                                  body: {
+                                    status: statusOption,
+                                    trackingNumber: form.trackingNumber ?? order.trackingNumber ?? '',
+                                    trackingCarrier: form.trackingCarrier ?? order.trackingCarrier ?? '',
+                                    notes: form.notes || '',
+                                    deliveryPhotos: form.deliveryPhotos || [],
+                                  },
+                                });
+                                const refreshed = await api('/seller/orders', { token });
+                                setSellerOrders(Array.isArray(refreshed?.orders) ? refreshed.orders.filter((item) => item && typeof item === 'object') : []);
+                                setSellerOrderForms((old) => {
+                                  const next = { ...old };
+                                  delete next[order.id];
+                                  return next;
+                                });
+                                setSellerOrderMessage((old) => ({
+                                  ...old,
+                                  [order.id]: { type: 'success', text: t.orderUpdated },
+                                }));
+                              } catch (error) {
+                                setSellerOrderMessage((old) => ({
+                                  ...old,
+                                  [order.id]: { type: 'error', text: error?.message || t.trackingSaveError },
+                                }));
+                              } finally {
+                                setSellerOrderSaving((old) => ({ ...old, [order.id]: false }));
+                              }
+                            }}
+                          >
                             {{
-                              processing: t.preparingOrder,
-                              shipped: t.shipped,
-                              delivered: t.delivered,
+                              processing: t.markPreparing,
+                              shipped: t.markOnWay,
+                              delivered: t.markDelivered,
                             }[statusOption] || statusOption}
-                          </option>
+                          </Button>
                         ))}
-                      </select>
+                      </div>
                     </div>
                     <div className="space-y-1">
                       <Label>Transportista</Label>
@@ -8219,7 +8238,20 @@ const AdminDashboard = ({ t, data, settings, setSettings, onApprove, onReject, o
                     <p className="text-xl font-bold tracking-tight tabular-nums">
                       {order.currency || 'USD'} {Number(order.total ?? order.subtotal ?? 0).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </p>
-                    <Button size="sm" className="min-h-11 w-full whitespace-normal sm:w-auto" onClick={() => onUpdateOrder(order)}>Actualizar pedido</Button>
+                    <div className="flex flex-wrap gap-2">
+                      {(['processing', 'shipped', 'delivered'].includes(order.shippingStatus || order.status) ? [] : ['processing']).map((status) => (
+                        <Button key={status} size="sm" disabled={(order.paymentStatus || order.status) !== 'paid' && order.status !== 'paid'} onClick={() => onUpdateOrder(order, status)}>{t.markPreparing}</Button>
+                      ))}
+                      {((order.shippingStatus || order.status) !== 'shipped' && (order.shippingStatus || order.status) !== 'delivered' && order.status !== 'cancelled') && (
+                        <Button size="sm" variant="outline" disabled={(order.paymentStatus || order.status) !== 'paid' && order.status !== 'paid'} onClick={() => onUpdateOrder(order, 'shipped')}>{t.markOnWay}</Button>
+                      )}
+                      {(order.shippingStatus || order.status) !== 'delivered' && order.status !== 'cancelled' && (
+                        <Button size="sm" variant="outline" disabled={(order.paymentStatus || order.status) !== 'paid' && order.status !== 'paid'} onClick={() => onUpdateOrder(order, 'delivered')}>{t.markDelivered}</Button>
+                      )}
+                      {!['cancelled', 'delivered'].includes(order.shippingStatus || order.status) && (
+                        <Button size="sm" variant="destructive" onClick={() => onUpdateOrder(order, 'cancelled')}>{t.cancelOrder}</Button>
+                      )}
+                    </div>
                   </div>
                 </div>
 

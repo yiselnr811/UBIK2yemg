@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, "security/**"]
+    branches: [main, "security/**", "feature/monetizacion-integral"]
 
 permissions:
   contents: read
@@ -27,6 +27,8 @@ jobs:
           cache: yarn
       - name: Install dependencies
         run: yarn install --frozen-lockfile --non-interactive
+      - name: Run financial unit tests
+        run: yarn test:financial
       - name: Build production bundle
         run: yarn build
         env:

@@ -14,7 +14,7 @@ import { parseUnits, formatUnits, isAddress } from 'viem';
 import { verifyCryptoInvoice, verifyPendingInvoices, isValidTronAddress } from '@/lib/crypto-verify';
 import { isValidCubanLocation } from '@/lib/cuba-locations';
 import { checkPrivyConnection } from '@/lib/privy-server';
-import { calculateAffiliateBalances, isValidMoneyAmount, roundMoney } from '@/lib/affiliate-balance.mjs';
+import { calculateAffiliateBalances, canSettleAffiliatePayout, isValidMoneyAmount, roundMoney } from '@/lib/affiliate-balance.mjs';
 
 // Defensive: an undefined MONGO_URL makes the Mongo driver throw the cryptic
 // "Cannot read properties of undefined (reading 'startsWith')". Fallback + warn.
@@ -7809,9 +7809,7 @@ function sanitizeBuyerOrder(order) {
             status: { $in: ['pending_review', 'approved', 'paid'] },
           }, { projection: { amount: 1 } }).toArray(),
         ]);
-        const approvedTotal = commissions.reduce((total, item) => total + Number(item.amount || 0), 0);
-        const alreadyReserved = otherPayouts.reduce((total, item) => total + Number(item.amount || 0), 0);
-        if (alreadyReserved + Number(payout.amount || 0) > approvedTotal + 0.000001) {
+        if (!canSettleAffiliatePayout(commissions, [...otherPayouts, payout], payout)) {
           return json({ error: 'No se puede aprobar este retiro: el saldo de comisiones aprobadas cambió o fue revertido.' }, 409);
         }
       }

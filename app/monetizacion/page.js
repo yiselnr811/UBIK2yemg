@@ -19,10 +19,18 @@ export default function MonetizacionPage() {
   const [commissions, setCommissions] = useState([]);
   const [payouts, setPayouts] = useState([]);
   const [availableBalances, setAvailableBalances] = useState({ CUP: 0, USDC: 0 });
+  const [affiliateRates, setAffiliateRates] = useState({ marketplaceBps: 200, advertisingBps: 1000, brandCampaignBps: 1000, attributionDays: 30 });
+  const [affiliateRateForm, setAffiliateRateForm] = useState({ marketplaceBps: '200', advertisingBps: '1000', brandCampaignBps: '1000' });
   const [advertiserForm, setAdvertiserForm] = useState({ name: '', kind: 'external_brand', contactEmail: '', website: '' });
   const [campaignForm, setCampaignForm] = useState({ name: '', format: 'banner', currency: 'CUP', budget: '', headline: '', description: '', imageUrl: '', targetUrl: '', startAt: '', endAt: '' });
   const [payoutForm, setPayoutForm] = useState({ amount: '', currency: 'CUP', method: 'transfermovil', destination: '' });
   const [brandForm, setBrandForm] = useState({ title: '', description: '', objective: 'sales', currency: 'CUP', budget: '', startsAt: '', endsAt: '' });
+
+  const activeAffiliateCode = () => {
+    const code = window.localStorage.getItem('ubik2_affiliate_code') || '';
+    const savedAt = Number(window.localStorage.getItem('ubik2_affiliate_at') || 0);
+    return code && savedAt && Date.now() - savedAt <= 30 * 86400000 ? code : undefined;
+  };
 
   const api = useCallback(async (path, options = {}) => {
     const response = await fetch('/api/' + path, {
@@ -55,7 +63,12 @@ export default function MonetizacionPage() {
       setCommissions(f.commissions || []);
       setPayouts(f.payouts || []);
       setAvailableBalances({ CUP: Number(f.availableBalances?.CUP || 0), USDC: Number(f.availableBalances?.USDC || 0) });
-      try { setAdminReview(await api('admin/monetization/review')); } catch { setAdminReview(null); }
+      if (f.rates) { setAffiliateRates(f.rates); setAffiliateRateForm({ marketplaceBps: String(f.rates.marketplaceBps), advertisingBps: String(f.rates.advertisingBps), brandCampaignBps: String(f.rates.brandCampaignBps) }); }
+      try {
+        setAdminReview(await api('admin/monetization/review'));
+        const settings = await api('admin/monetization/settings');
+        if (settings.rates) { setAffiliateRates(settings.rates); setAffiliateRateForm({ marketplaceBps: String(settings.rates.marketplaceBps), advertisingBps: String(settings.rates.advertisingBps), brandCampaignBps: String(settings.rates.brandCampaignBps) }); }
+      } catch { setAdminReview(null); }
     } catch (error) {
       setMessage(error.message);
     } finally {
@@ -85,6 +98,7 @@ export default function MonetizacionPage() {
         name: campaignForm.name, format: campaignForm.format, currency: campaignForm.currency,
         budget: Number(campaignForm.budget), startAt: campaignForm.startAt, endAt: campaignForm.endAt,
         creative: { headline: campaignForm.headline, description: campaignForm.description, imageUrl: campaignForm.imageUrl, targetUrl: campaignForm.targetUrl },
+        ...(activeAffiliateCode() ? { affiliateCode: activeAffiliateCode() } : {}),
       }});
       setCampaigns((old) => [result.campaign, ...old]); setMessage('Campaña creada. Registra el pago para enviarla a revisión.');
     } catch (error) { setMessage(error.message); }
@@ -93,8 +107,19 @@ export default function MonetizacionPage() {
   async function submitBrandCampaign(event) {
     event.preventDefault(); setMessage('Enviando campaña de marca…');
     try {
-      const result = await api('brand-campaigns', { method: 'POST', body: { ...brandForm, budget: Number(brandForm.budget) } });
+      const result = await api('brand-campaigns', { method: 'POST', body: { ...brandForm, budget: Number(brandForm.budget), ...(activeAffiliateCode() ? { affiliateCode: activeAffiliateCode() } : {}) } });
       setMessage('Campaña de marca enviada a revisión.'); setBrandCampaigns((old) => [result.campaign, ...old]);
+    } catch (error) { setMessage(error.message); }
+  }
+
+  async function saveAffiliateRates(event) {
+    event.preventDefault(); setMessage('Guardando porcentajes de afiliación…');
+    try {
+      const rates = { marketplaceBps: Number(affiliateRateForm.marketplaceBps), advertisingBps: Number(affiliateRateForm.advertisingBps), brandCampaignBps: Number(affiliateRateForm.brandCampaignBps) };
+      const result = await api('admin/monetization/settings', { method: 'PUT', body: { rates } });
+      setAffiliateRates(result.rates);
+      setAffiliateRateForm({ marketplaceBps: String(result.rates.marketplaceBps), advertisingBps: String(result.rates.advertisingBps), brandCampaignBps: String(result.rates.brandCampaignBps) });
+      setMessage('Porcentajes guardados correctamente.');
     } catch (error) { setMessage(error.message); }
   }
 
@@ -207,6 +232,12 @@ export default function MonetizacionPage() {
     </section>
     <section className={cardClass}>
       <div className="mb-3 flex items-center gap-2"><Users className="text-blue-600"/><h2 className="text-lg font-semibold">Programa de afiliados</h2></div>
+      <div className="mb-3 grid gap-2 rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-900 sm:grid-cols-3">
+        <p>Marketplace: <strong>{(affiliateRates.marketplaceBps / 100).toFixed(2)}%</strong></p>
+        <p>Publicidad: <strong>{(affiliateRates.advertisingBps / 100).toFixed(2)}%</strong></p>
+        <p>Campañas de marcas: <strong>{(affiliateRates.brandCampaignBps / 100).toFixed(2)}%</strong></p>
+        <p className="sm:col-span-3 text-xs text-slate-500">Atribución válida durante 30 días. Las comisiones se calculan sobre el importe elegible sin impuestos ni gastos de entrega en ventas del marketplace.</p>
+      </div>
       {!affiliate ? <button onClick={submitAffiliate} className="rounded-xl bg-blue-600 px-4 py-2 text-white">Activar mi perfil de afiliado</button> : <>
         <div className="mb-3 grid gap-2 text-sm sm:grid-cols-2">
           <p>Estado: <strong>{affiliate.status}</strong></p>
@@ -222,10 +253,21 @@ export default function MonetizacionPage() {
           <input className={inputClass} required placeholder="Destino de pago" value={payoutForm.destination} onChange={e=>setPayoutForm({...payoutForm,destination:e.target.value})}/>
           <button className="rounded-xl border px-4 py-2 sm:col-span-2 dark:border-slate-700"><Wallet size={16} className="mr-2 inline"/>Solicitar retiro</button>
         </form>
-        <div className="mt-4 text-xs text-slate-500">Comisiones registradas: {commissions.length} · Retiros: {payouts.length}</div>
+        <div className="mt-4 space-y-2">
+          <h3 className="text-sm font-semibold">Historial de comisiones ({commissions.length})</h3>
+          {commissions.length === 0 ? <p className="text-xs text-slate-500">Todavía no tienes comisiones registradas.</p> : commissions.map(item => <div key={item.id} className="flex flex-wrap justify-between gap-2 rounded-xl border p-3 text-sm dark:border-slate-800"><span>{item.sourceType === 'marketplace' ? 'Marketplace' : item.sourceType === 'advertising' ? 'Publicidad' : 'Campaña de marca'} · {item.status}</span><strong>{Number(item.amount || 0).toLocaleString('es-ES')} {item.currency}</strong></div>)}
+        </div>
+        <div className="mt-3 text-xs text-slate-500">Retiros solicitados: {payouts.length}</div>
       </>}
     </section>
     {adminReview && <section className={cardClass}>
+      <h2 className="mb-3 text-lg font-semibold">Administración · Porcentajes de afiliación</h2>
+      <form onSubmit={saveAffiliateRates} className="mb-5 grid gap-3 sm:grid-cols-3">
+        <label className="text-xs text-slate-500">Marketplace (%)<input className={inputClass} type="number" min="0" max="30" step="0.01" required value={(Number(affiliateRateForm.marketplaceBps) / 100).toString()} onChange={e=>setAffiliateRateForm({...affiliateRateForm,marketplaceBps:String(Number(e.target.value)*100)})}/></label>
+        <label className="text-xs text-slate-500">Publicidad contratada (%)<input className={inputClass} type="number" min="0" max="30" step="0.01" required value={(Number(affiliateRateForm.advertisingBps) / 100).toString()} onChange={e=>setAffiliateRateForm({...affiliateRateForm,advertisingBps:String(Number(e.target.value)*100)})}/></label>
+        <label className="text-xs text-slate-500">Campañas de marcas (%)<input className={inputClass} type="number" min="0" max="30" step="0.01" required value={(Number(affiliateRateForm.brandCampaignBps) / 100).toString()} onChange={e=>setAffiliateRateForm({...affiliateRateForm,brandCampaignBps:String(Number(e.target.value)*100)})}/></label>
+        <button className="rounded-xl bg-blue-600 px-4 py-2 text-white sm:col-span-3">Guardar porcentajes</button>
+      </form>
       <h2 className="mb-3 text-lg font-semibold">Administración · Revisiones de monetización</h2>
       {[['Anunciantes',adminReview.advertisers,'advertisers'],['Pagos publicitarios',adminReview.payments,'payments'],['Campañas publicitarias',adminReview.campaigns,'campaigns'],['Campañas de marca',adminReview.brandCampaigns,'brand-campaigns'],['Comisiones afiliadas',adminReview.commissions,'commissions'],['Retiros afiliados',adminReview.payouts,'payouts']].map(([label,items,kind])=><div key={kind} className="mb-4"><h3 className="mb-2 text-sm font-semibold">{label} ({items?.length || 0})</h3>{(items||[]).map(item=><div key={item.id} className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm dark:border-slate-800"><span>{item.name || item.title || item.reference || item.id} · {item.amount ? item.amount+' '+(item.currency||'') : item.status}</span><div className="flex gap-2">{kind==='payouts' && item.status==='approved' ? <button onClick={()=>reviewAdmin('admin/monetization/payouts/'+item.id,'paid')} className="rounded-lg bg-blue-600 px-3 py-1.5 text-white">Marcar pagado</button> : <><button onClick={()=>reviewAdmin('admin/monetization/'+kind+'/'+item.id,kind==='advertisers'?'approved':kind==='payments'?'verified':kind==='payouts'?'approved':kind==='commissions'?'approved':'active')} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-white">Aprobar</button>{item.status!=='approved' && <button onClick={()=>reviewAdmin('admin/monetization/'+kind+'/'+item.id,'rejected')} className="rounded-lg border px-3 py-1.5 dark:border-slate-700">Rechazar</button>}</>}</div></div>)}</div>)}
     </section>}

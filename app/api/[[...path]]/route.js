@@ -1538,6 +1538,10 @@ async function route(request, method, path) {
   const recordAffiliateCommission = async ({ sourceType, sourceId, order = null, campaign = null, payment = null }) => {
     const attribution = order?.affiliateAttribution || campaign?.affiliateAttribution;
     if (!attribution?.affiliateUserId) return null;
+    if (sourceType === 'marketplace') {
+      const latest = await db.collection('orders').findOne({ id: sourceId }, { projection: { status: 1, paymentStatus: 1 } });
+      if (!latest || latest.paymentStatus !== 'paid' || ['cancelled', 'payment_failed'].includes(latest.status)) return null;
+    }
     const sourceKey = `${sourceType}:${sourceId}`;
     const rates = await getAffiliateRates();
     const rateBps = sourceType === 'marketplace' ? rates.marketplaceBps : sourceType === 'advertising' ? rates.advertisingBps : rates.brandCampaignBps;
@@ -1546,8 +1550,20 @@ async function route(request, method, path) {
     const amount = calculateAffiliateCommission(baseAmount, rateBps, currency);
     if (!Number.isFinite(baseAmount) || baseAmount <= 0 || amount <= 0) return null;
     const commission = { id: uuidv4(), sourceKey, sourceType, sourceId, ...(sourceType === 'marketplace' ? { orderId: sourceId } : {}), userId: attribution.affiliateUserId, affiliateLinkId: attribution.affiliateLinkId, amount, currency, baseAmount, commissionRateBps: rateBps, status: 'pending', createdAt: new Date().toISOString(), createdBy: 'system' };
-    try { await db.collection('affiliate_commissions').insertOne(commission); return commission; }
-    catch (error) { if (error?.code === 11000) return null; throw error; }
+    try {
+      await db.collection('affiliate_commissions').insertOne(commission);
+      if (sourceType === 'marketplace') {
+        const latest = await db.collection('orders').findOne({ id: sourceId }, { projection: { status: 1, paymentStatus: 1 } });
+        if (!latest || latest.paymentStatus !== 'paid' || ['cancelled', 'payment_failed'].includes(latest.status)) {
+          await db.collection('affiliate_commissions').updateOne(
+            { id: commission.id, status: 'pending' },
+            { $set: { status: 'reversed', reversedAt: new Date().toISOString(), reversalReason: 'order_not_eligible' } }
+          );
+          return null;
+        }
+      }
+      return commission;
+    } catch (error) { if (error?.code === 11000) return null; throw error; }
   };
 
   // ===== SMS GATEWAY PRIVADO: activación por negocio y recepción en revisión =====

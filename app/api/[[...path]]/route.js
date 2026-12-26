@@ -7631,8 +7631,9 @@ function sanitizeBuyerOrder(order) {
         db.collection('ad_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('affiliate_payouts').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('brand_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('affiliate_commissions').find({ status: 'pending' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
       ]);
-      return json({ advertisers, payments, campaigns, payouts, brandCampaigns });
+      return json({ advertisers, payments, campaigns, payouts, brandCampaigns, commissions });
     }
 
     if (path[2] === 'advertisers' && path[3] && method === 'PUT') {
@@ -7711,6 +7712,19 @@ function sanitizeBuyerOrder(order) {
         { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500) } }
       );
       if (!updated.modifiedCount) return json({ error: 'La comisión fue actualizada por otra operación.' }, 409);
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'commissions' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de comisión inválido.' }, 400);
+      const commission = await db.collection('affiliate_commissions').findOne({ id: path[3], status: 'pending' });
+      if (!commission) return json({ error: 'Comisión no encontrada o ya revisada.' }, 409);
+      const result = await db.collection('affiliate_commissions').updateOne(
+        { id: commission.id, status: 'pending' },
+        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500) } }
+      );
+      if (!result.modifiedCount) return json({ error: 'La comisión fue actualizada por otra operación.' }, 409);
       return json({ ok: true, status: body.status });
     }
 
@@ -9060,6 +9074,7 @@ function sanitizeBuyerOrder(order) {
     if (campaign.status !== 'draft' || campaign.paymentStatus === 'verified') return json({ error: 'La campaña ya no admite este pago.' }, 409);
     const body = await request.json(), methodName = String(body.method || '').toLowerCase(), reference = String(body.reference || '').trim().slice(0, 200);
     if (!['transfermovil', 'usdc'].includes(methodName) || !reference) return json({ error: 'Selecciona Transfermóvil o USDC e introduce la referencia o hash.' }, 400);
+    if ((campaign.currency === 'CUP' && methodName !== 'transfermovil') || (campaign.currency === 'USDC' && methodName !== 'usdc')) return json({ error: 'El método de pago debe corresponder a la moneda de la campaña.' }, 400);
     const existingPayment = await db.collection('monetization_payments').findOne({ campaignId: campaign.id, status: 'pending_review' });
     if (existingPayment) return json({ error: 'Ya existe un pago pendiente de revisión para esta campaña.' }, 409);
     const payment = { id: uuidv4(), campaignId: campaign.id, advertiserId: campaign.advertiserId, ownerUserId: user.id, amount: campaign.budget, currency: campaign.currency, method: methodName, reference, status: 'pending_review', createdAt: new Date().toISOString() };

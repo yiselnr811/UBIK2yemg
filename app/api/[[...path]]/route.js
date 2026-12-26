@@ -1531,6 +1531,11 @@ async function route(request, method, path) {
     return { ...DEFAULT_MONETIZATION_FEATURES, ...(saved?.features || {}) };
   };
 
+  // Public read-only flags so the marketplace can hide disabled monetization entry points.
+  if (path[0] === 'monetization' && path[1] === 'features' && method === 'GET') {
+    return json({ features: await getMonetizationFeatures() }, 200, { 'Cache-Control': 'no-store' });
+  }
+
   const resolveAffiliateAttribution = async (code, excludedUserId) => {
     if (!(await getMonetizationFeatures()).affiliatesEnabled) return null;
     const normalized = String(code || '').trim().toUpperCase();

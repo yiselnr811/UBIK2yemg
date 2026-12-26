@@ -7658,7 +7658,17 @@ function sanitizeBuyerOrder(order) {
         { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500) } }
       );
       if (!result.modifiedCount) return json({ error: 'El pago fue actualizado por otra operación.' }, 409);
-      await db.collection('ad_campaigns').updateOne({ id: payment.campaignId }, { $set: { paymentStatus: body.status, updatedAt: now } });
+      if (payment.campaignType === 'brand') {
+        await db.collection('brand_campaigns').updateOne(
+          { id: payment.campaignId },
+          { $set: { paymentStatus: body.status, status: body.status === 'verified' ? 'pending_review' : 'draft', updatedAt: now } }
+        );
+      } else {
+        await db.collection('ad_campaigns').updateOne(
+          { id: payment.campaignId },
+          { $set: { paymentStatus: body.status, status: body.status === 'verified' ? 'pending_review' : 'draft', updatedAt: now } }
+        );
+      }
       return json({ ok: true, status: body.status });
     }
 
@@ -9221,6 +9231,31 @@ function sanitizeBuyerOrder(order) {
     return json({ campaigns });
   }
 
+  if (path[0] === 'brand-campaigns' && path[1] && path[2] === 'payment' && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const campaign = await db.collection('brand_campaigns').findOne({ id: path[1], ownerUserId: user.id });
+    if (!campaign) return json({ error: 'Campaña de marca no encontrada.' }, 404);
+    if (campaign.status !== 'draft' || campaign.paymentStatus === 'verified') return json({ error: 'La campaña ya no admite este pago.' }, 409);
+    const body = await request.json(), methodName = String(body.method || '').toLowerCase(), reference = String(body.reference || '').trim().slice(0, 200);
+    if (!['transfermovil', 'usdc'].includes(methodName) || !reference) return json({ error: 'Selecciona Transfermóvil o USDC e introduce la referencia o hash.' }, 400);
+    if ((campaign.currency === 'CUP' && methodName !== 'transfermovil') || (campaign.currency === 'USDC' && methodName !== 'usdc')) return json({ error: 'El método de pago debe corresponder a la moneda de la campaña.' }, 400);
+    const pending = await db.collection('monetization_payments').findOne({ campaignId: campaign.id, status: 'pending_review' });
+    if (pending) return json({ error: 'Ya existe un pago pendiente de revisión.' }, 409);
+    const payment = { id: uuidv4(), campaignId: campaign.id, campaignType: 'brand', advertiserId: campaign.advertiserId, ownerUserId: user.id, amount: campaign.budget, currency: campaign.currency, method: methodName, reference, status: 'pending_review', createdAt: new Date().toISOString() };
+    await db.collection('monetization_payments').insertOne(payment);
+    await db.collection('brand_campaigns').updateOne({ id: campaign.id, ownerUserId: user.id, status: 'draft' }, { $set: { paymentStatus: 'pending_review', updatedAt: new Date().toISOString() } });
+    const { _id, ...publicPayment } = payment;
+    return json({ payment: publicPayment }, 201);
+  }
+
+  if (path[0] === 'brand-campaigns' && path[1] === 'mine' && method === 'GET') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const campaigns = await db.collection('brand_campaigns').find({ ownerUserId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray();
+    return json({ campaigns });
+  }
+
   if (path[0] === 'brand-campaigns' && !path[1] && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
@@ -9236,7 +9271,7 @@ function sanitizeBuyerOrder(order) {
     if (!title || !description || !objective || !['CUP', 'USDC'].includes(currency) || !Number.isFinite(budget) || budget <= 0 || !Number.isFinite(startsAt) || !Number.isFinite(endsAt) || endsAt <= startsAt) {
       return json({ error: 'Completa título, descripción, objetivo, presupuesto, moneda y fechas válidas.' }, 400);
     }
-    const campaign = { id: uuidv4(), advertiserId: advertiser.id, ownerUserId: user.id, title, description, objective, currency, budget, startsAt: new Date(startsAt).toISOString(), endsAt: new Date(endsAt).toISOString(), status: 'pending_review', participants: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    const campaign = { id: uuidv4(), advertiserId: advertiser.id, ownerUserId: user.id, title, description, objective, currency, budget, startsAt: new Date(startsAt).toISOString(), endsAt: new Date(endsAt).toISOString(), status: 'draft', paymentStatus: 'unpaid', participants: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     await db.collection('brand_campaigns').insertOne(campaign);
     const { _id, ...publicCampaign } = campaign;
     return json({ campaign: publicCampaign }, 201);
@@ -9249,6 +9284,7 @@ function sanitizeBuyerOrder(order) {
     if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña de marca inválido.' }, 400);
     const campaign = await db.collection('brand_campaigns').findOne({ id: path[3] });
     if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+    if (body.status === 'active' && campaign.paymentStatus !== 'verified') return json({ error: 'No se puede activar una campaña de marca sin pago verificado.' }, 409);
     const now = new Date().toISOString();
     await db.collection('brand_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500), updatedAt: now } });
     return json({ ok: true, status: body.status });

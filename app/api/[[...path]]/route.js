@@ -9216,7 +9216,7 @@ function sanitizeBuyerOrder(order) {
     try {
       lock = await db.collection('monetization_locks').findOneAndUpdate(
         { _id: lockId, $or: [{ lockUntil: { $lte: now } }, { lockUntil: { $exists: false } }] },
-        { $set: { token: lockToken, lockUntil: new Date(now.getTime() + 15000), updatedAt: now } },
+        { $set: { token: lockToken, lockUntil: new Date(now.getTime() + 60000), updatedAt: now } },
         { upsert: true, returnDocument: 'after' }
       );
     } catch (lockError) {

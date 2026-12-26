@@ -7798,7 +7798,11 @@ function sanitizeBuyerOrder(order) {
       const body = await request.json();
       if (!['approved', 'rejected', 'paid'].includes(body.status)) return json({ error: 'Estado de retiro inválido.' }, 400);
       const payout = await db.collection('affiliate_payouts').findOne({ id: path[3] });
-      if (!payout || (payout.status !== 'pending_review' && !(payout.status === 'approved' && body.status === 'paid'))) return json({ error: 'Retiro no encontrado o transición no permitida.' }, 409);
+      const allowedTransition = payout && (
+        (payout.status === 'pending_review' && ['approved', 'rejected'].includes(body.status)) ||
+        (payout.status === 'approved' && body.status === 'paid')
+      );
+      if (!allowedTransition) return json({ error: 'Retiro no encontrado o transición no permitida.' }, 409);
       if (body.status === 'approved' || body.status === 'paid') {
         const [commissions, otherPayouts] = await Promise.all([
           db.collection('affiliate_commissions').find({ userId: payout.userId, currency: payout.currency, status: 'approved' }, { projection: { userId: 1, currency: 1, status: 1, amount: 1 } }).toArray(),

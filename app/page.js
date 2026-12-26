@@ -1093,6 +1093,9 @@ const App = () => {
   const [businessTypes, setBusinessTypes] = useState([]);
   const [stats, setStats] = useState({ productsCount: 0, businessesCount: 0, usersCount: 0, servicesCount: 0, activeBusinessesCount: 0 });
   const [settings, setSettings] = useState(null);
+  const [monetizationFeatures, setMonetizationFeatures] = useState({
+    affiliatesEnabled: false, advertisingEnabled: false, brandCampaignsEnabled: false,
+  });
 
   const [query, setQuery] = useState('');
   const [searchInput, setSearchInput] = useState('');
@@ -1300,6 +1303,14 @@ const App = () => {
     })();
     api('/categories').then((d) => { setCategories(d.categories || []); setBusinessTypes(d.businessTypes || []); }).catch(() => {});
     api('/settings').then((d) => setSettings(d)).catch(() => {});
+    api('/monetization/features')
+      .then((d) => setMonetizationFeatures({
+        affiliatesEnabled: false, advertisingEnabled: false, brandCampaignsEnabled: false,
+        ...(d.features || {}),
+      }))
+      .catch(() => setMonetizationFeatures({
+        affiliatesEnabled: false, advertisingEnabled: false, brandCampaignsEnabled: false,
+      }));
   }, []);
 
   // === Live stats: refresh every 30s while the tab is visible (cheap, cached endpoint) ===
@@ -2502,6 +2513,7 @@ const App = () => {
         suggestions={suggestions} suggestOpen={suggestOpen} setSuggestOpen={setSuggestOpen}
         suggestLoading={suggestLoading} onSuggestionClick={onSuggestionClick}
         usdRate={settings?.usdRate}
+        monetizationFeatures={monetizationFeatures}
       />
 
       {/* ====== MAIN ====== */}
@@ -3438,7 +3450,7 @@ const SearchBar = ({ value, onChange, onSubmit, placeholder, suggestions, open, 
   );
 };
 
-const Header = ({ t, lang, setLang, dark, setDark, user, business, onLogout, onLogin, onRegister, onPublish, onUpgradeSeller, searchInput, setSearchInput, onSearch, setView, favorites, cartCount = 0, dataSaver, setDataSaver, suggestions, suggestOpen, setSuggestOpen, suggestLoading, onSuggestionClick, usdRate }) => {
+const Header = ({ t, lang, setLang, dark, setDark, user, business, onLogout, onLogin, onRegister, onPublish, onUpgradeSeller, searchInput, setSearchInput, onSearch, setView, favorites, cartCount = 0, dataSaver, setDataSaver, suggestions, suggestOpen, setSuggestOpen, suggestLoading, onSuggestionClick, usdRate, monetizationFeatures }) => {
   const isBuyer = user && !business;
   return (
   <header className="sticky top-0 z-40 bg-card border-b border-border shadow-sm">
@@ -3463,7 +3475,7 @@ const Header = ({ t, lang, setLang, dark, setDark, user, business, onLogout, onL
       </div>
 
       <div className="flex items-center gap-1 ml-auto">
-        {user && (
+        {user && (monetizationFeatures?.affiliatesEnabled || monetizationFeatures?.advertisingEnabled || monetizationFeatures?.brandCampaignsEnabled) && (
           <Button
             variant="outline"
             size="sm"
@@ -3557,9 +3569,11 @@ const Header = ({ t, lang, setLang, dark, setDark, user, business, onLogout, onL
                   <MapPin className="h-4 w-4 mr-2" /> Solicitar ser transportista
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem onClick={() => { window.location.href = '/monetizacion'; }}>
-                <TrendingUp className="h-4 w-4 mr-2 text-blue-600" /> Centro de monetización
-              </DropdownMenuItem>
+              {(monetizationFeatures?.affiliatesEnabled || monetizationFeatures?.advertisingEnabled || monetizationFeatures?.brandCampaignsEnabled) && (
+                <DropdownMenuItem onClick={() => { window.location.href = '/monetizacion'; }}>
+                  <TrendingUp className="h-4 w-4 mr-2 text-blue-600" /> Centro de monetización
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={() => setView('buyer-orders')}>
                 <ShoppingBag className="h-4 w-4 mr-2" /> Mis compras y facturas
               </DropdownMenuItem>

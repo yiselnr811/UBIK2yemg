@@ -1532,6 +1532,7 @@ async function route(request, method, path) {
   };
 
   const resolveAffiliateAttribution = async (code, excludedUserId) => {
+    if (!(await getMonetizationFeatures()).affiliatesEnabled) return null;
     const normalized = String(code || '').trim().toUpperCase();
     if (!/^[A-F0-9]{12}$/.test(normalized)) return null;
     const link = await db.collection('affiliate_links').findOne({ code: normalized, userId: { $ne: excludedUserId } });
@@ -9201,6 +9202,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'advertisers' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).advertisingEnabled) return json({ error: 'El registro de anunciantes está temporalmente desactivado.' }, 403);
     const body = await request.json();
     const name = String(body.name || '').trim().slice(0, 120);
     const kind = body.kind === 'external_brand' ? 'external_brand' : 'marketplace_business';
@@ -9259,6 +9261,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'ads' && path[1] === 'campaigns' && path[2] && path[3] === 'payment' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).advertisingEnabled) return json({ error: 'La contratación de publicidad está temporalmente desactivada.' }, 403);
     const campaign = await db.collection('ad_campaigns').findOne({ id: path[2], ownerUserId: user.id });
     if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
     if (campaign.status !== 'draft' || campaign.paymentStatus === 'verified') return json({ error: 'La campaña ya no admite este pago.' }, 409);
@@ -9444,6 +9447,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'brand-campaigns' && path[1] && path[2] === 'payment' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).brandCampaignsEnabled) return json({ error: 'Las campañas de marcas están temporalmente desactivadas.' }, 403);
     const campaign = await db.collection('brand_campaigns').findOne({ id: path[1], ownerUserId: user.id });
     if (!campaign) return json({ error: 'Campaña de marca no encontrada.' }, 404);
     if (campaign.status !== 'draft' || campaign.paymentStatus === 'verified') return json({ error: 'La campaña ya no admite este pago.' }, 409);
@@ -9506,6 +9510,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'brand-campaigns' && path[1] && path[2] === 'join' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).brandCampaignsEnabled) return json({ error: 'Las campañas de marcas están temporalmente desactivadas.' }, 403);
     if (user.accountType !== 'seller' || !user.businessId) return json({ error: 'Solo vendedores con negocio asociado pueden participar.' }, 403);
     const campaign = await db.collection('brand_campaigns').findOne({ id: path[1], status: 'active' });
     if (!campaign || Date.parse(campaign.endsAt) <= Date.now()) return json({ error: 'Campaña no disponible.' }, 404);

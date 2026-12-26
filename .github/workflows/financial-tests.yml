@@ -1,0 +1,29 @@
+name: Affiliate financial tests
+
+on:
+  push:
+    branches:
+      - feature/monetizacion-integral
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'app/api/[[...path]]/route.js'
+      - 'app/monetizacion/page.js'
+      - 'lib/affiliate-balance.mjs'
+      - 'lib/affiliate-balance.test.mjs'
+      - 'package.json'
+      - '.github/workflows/financial-tests.yml'
+
+jobs:
+  affiliate-financial-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Run affiliate financial unit tests
+        run: npm run test:financial

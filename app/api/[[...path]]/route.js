@@ -7780,34 +7780,21 @@ function sanitizeBuyerOrder(order) {
 
 
     if (path[2] === 'orders' && path[3] && path[4] === 'commission' && method === 'POST') {
-      const body = await request.json();
       const order = await db.collection('orders').findOne({ id: path[3] });
       if (!order) return json({ error: 'Pedido no encontrado.' }, 404);
       if (order.paymentStatus !== 'paid' || order.status === 'cancelled') return json({ error: 'Solo se pueden atribuir comisiones a pedidos pagados y no cancelados.' }, 409);
       if (!order.affiliateAttribution?.affiliateUserId) return json({ error: 'El pedido no tiene atribución de afiliado.' }, 409);
-      const commissionRateBps = Number(body.commissionRateBps);
-      if (!Number.isInteger(commissionRateBps) || commissionRateBps < 1 || commissionRateBps > 3000) return json({ error: 'La comisión debe estar entre 1 y 3000 puntos básicos.' }, 400);
       const existing = await db.collection('affiliate_commissions').findOne({ orderId: order.id });
       if (existing) return json({ error: 'Este pedido ya tiene una comisión registrada.' }, 409);
-      const gross = Number(order.total || 0);
-      const currency = order.currency || 'CUP';
-      const amount = roundMoney(gross * commissionRateBps / 10000, currency);
-      if (!Number.isFinite(amount) || amount <= 0) return json({ error: 'No se pudo calcular la comisión.' }, 400);
-      const commission = { id: uuidv4(), orderId: order.id, userId: order.affiliateAttribution.affiliateUserId, affiliateLinkId: order.affiliateAttribution.affiliateLinkId, amount, currency, grossAmount: gross, commissionRateBps, status: 'pending', createdAt: new Date().toISOString(), createdBy: user.id };
-      try {
-        await db.collection('affiliate_commissions').insertOne(commission);
-      } catch (insertError) {
-        if (insertError?.code === 11000) return json({ error: 'Este pedido ya tiene una comisión registrada.' }, 409);
-        throw insertError;
-      }
-      // Close the race where cancellation commits while the commission is being inserted.
+      const commission = await recordAffiliateCommission({ sourceType: 'marketplace', sourceId: order.id, order });
+      if (!commission) return json({ error: 'No se pudo crear la comisión con la tarifa vigente.' }, 409);
       const latestOrder = await db.collection('orders').findOne({ id: order.id }, { projection: { status: 1, paymentStatus: 1 } });
       if (!latestOrder || latestOrder.paymentStatus !== 'paid' || latestOrder.status === 'cancelled') {
         await db.collection('affiliate_commissions').updateOne(
           { id: commission.id, status: 'pending' },
           { $set: { status: 'reversed', reversedAt: new Date().toISOString(), reversalReason: 'order_not_eligible' } }
         );
-        return json({ error: 'El pedido dejó de ser elegible; la comisión no fue activada.' }, 409);
+        return json({ error: 'El pedido dejó de ser elegible; la comisión fue revertida.' }, 409);
       }
       return json({ commission: { ...commission, _id: undefined } }, 201);
     }
@@ -9272,7 +9259,7 @@ function sanitizeBuyerOrder(order) {
     const { user, error } = await requireUser(request);
     if (error) return error;
     const profile = await db.collection('affiliate_profiles').findOne({ userId: user.id }, { projection: { _id: 0 } });
-    if (!profile) return json({ affiliate: null, links: [], commissions: [], payouts: [] });
+    if (!profile) return json({ affiliate: null, links: [], commissions: [], payouts: [], rates: await getAffiliateRates() });
     const [links, commissions, payouts] = await Promise.all([
       db.collection('affiliate_links').find({ userId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray(),
       db.collection('affiliate_commissions').find({ userId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray(),

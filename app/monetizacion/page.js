@@ -40,15 +40,16 @@ export default function MonetizacionPage() {
     if (!token) return;
     setLoading(true);
     try {
-      const [a, c, f, b] = await Promise.all([
+      const [a, c, f, b, bm] = await Promise.all([
         api('advertisers'),
         api('ads/campaigns'),
         api('affiliates/dashboard'),
         api('brand-campaigns'),
+        api('brand-campaigns/mine'),
       ]);
       setAdvertiser(a.advertiser || null);
       setCampaigns(c.campaigns || []);
-      setBrandCampaigns(b.campaigns || []);
+      setBrandCampaigns([...new Map([...(b.campaigns || []), ...(bm.campaigns || [])].map((item) => [item.id, item])).values()]);
       setAffiliate(f.affiliate || null);
       setLinks(f.links || []);
       setCommissions(f.commissions || []);
@@ -100,6 +101,17 @@ export default function MonetizacionPage() {
   async function reviewAdmin(path, status) {
     try { await api(path, { method: 'PUT', body: { status } }); setMessage('Revisión guardada.'); await refresh(); }
     catch (error) { setMessage(error.message); }
+  }
+
+  async function submitBrandPayment(campaign) {
+    const method = window.prompt('Método de pago: escribe usdc o transfermovil');
+    if (!method) return;
+    const reference = window.prompt('Introduce la referencia o hash del pago');
+    if (!reference) return;
+    try {
+      await api('brand-campaigns/' + campaign.id + '/payment', { method: 'POST', body: { method, reference } });
+      setMessage('Pago de campaña de marca enviado para verificación.'); await refresh();
+    } catch (error) { setMessage(error.message); }
   }
 
   async function joinBrandCampaign(id) {
@@ -184,7 +196,7 @@ export default function MonetizacionPage() {
         <label className="text-xs text-slate-500">Finalización<input className={inputClass} type="datetime-local" required value={brandForm.endsAt} onChange={e=>setBrandForm({...brandForm,endsAt:e.target.value})}/></label>
         <button className="rounded-xl bg-blue-600 px-4 py-2 text-white sm:col-span-2">Crear campaña de marca</button>
       </form>}
-      <div className="mt-3 space-y-2">{brandCampaigns.map(c=><article key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm dark:border-slate-800"><div><strong>{c.title}</strong><p className="text-xs text-slate-500">{c.objective} · {c.budget} {c.currency} · {c.status}</p></div>{c.status==='active' && <button onClick={()=>joinBrandCampaign(c.id)} className="rounded-lg border px-3 py-2 dark:border-slate-700">Solicitar participación</button>}</article>)}</div>
+      <div className="mt-3 space-y-2">{brandCampaigns.map(c=><article key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm dark:border-slate-800"><div><strong>{c.title}</strong><p className="text-xs text-slate-500">{c.objective} · {c.budget} {c.currency} · {c.status} · Pago: {c.paymentStatus || '—'}</p></div>{c.status==='draft' && c.ownerUserId && <button onClick={()=>submitBrandPayment(c)} className="rounded-lg border px-3 py-2 dark:border-slate-700">Enviar pago</button>}{c.status==='active' && <button onClick={()=>joinBrandCampaign(c.id)} className="rounded-lg border px-3 py-2 dark:border-slate-700">Solicitar participación</button>}</article>)}</div>
     </section>
     <section className={cardClass}>
       <div className="mb-3 flex items-center gap-2"><Users className="text-blue-600"/><h2 className="text-lg font-semibold">Programa de afiliados</h2></div>

@@ -7267,6 +7267,7 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
             const photos = Array.isArray(order.deliveryPhotos) ? order.deliveryPhotos : [];
             const history = Array.isArray(order.statusHistory) ? [...order.statusHistory].reverse() : [];
             const paid = (order.paymentStatus || (order.status === 'paid' ? 'paid' : '')) === 'paid';
+            const cancelled = order.status === 'cancelled' || order.shippingStatus === 'cancelled';
             const currentStatus = ['processing', 'shipped', 'delivered'].includes(order.shippingStatus)
               ? order.shippingStatus
               : (['processing', 'shipped', 'delivered'].includes(order.status) ? order.status : 'processing');
@@ -7290,9 +7291,14 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
                         {order.createdAt ? new Date(order.createdAt).toLocaleString(({ es: 'es-ES', en: 'en-US', it: 'it-IT', ru: 'ru-RU' })[lang] || 'es-ES') : t.dateUnavailable}
                       </p>
                     </div>
-                    <Badge variant={paid ? 'default' : 'outline'}>
-                      {paid ? t.paymentConfirmedLabel : t.paymentPendingLabel}
+                    <Badge variant={cancelled ? 'destructive' : paid ? 'default' : 'outline'}>
+                      {cancelled ? getOrderStatusLabel('cancelled') : paid ? t.paymentConfirmedLabel : t.paymentPendingLabel}
                     </Badge>
+                    {cancelled && (
+                      <p className="text-xs font-medium text-destructive">
+                        Pedido cancelado. No requiere pago ni gestión de entrega.
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-2 break-words rounded-xl border border-border/80 bg-muted/30 p-3 text-sm [overflow-wrap:anywhere] sm:p-4">

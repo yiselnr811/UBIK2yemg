@@ -7795,6 +7795,7 @@ function sanitizeBuyerOrder(order) {
     }
 
     if (path[2] === 'payouts' && path[3] && method === 'PUT') {
+      if (process.env.ENABLE_AFFILIATE_PAYOUTS !== 'true') return json({ error: 'Los retiros de afiliados aún no están habilitados en producción.' }, 503);
       const body = await request.json();
       if (!['approved', 'rejected', 'paid'].includes(body.status)) return json({ error: 'Estado de retiro inválido.' }, 400);
       const payout = await db.collection('affiliate_payouts').findOne({ id: path[3] });
@@ -9248,6 +9249,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'affiliates' && path[1] === 'payouts' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (process.env.ENABLE_AFFILIATE_PAYOUTS !== 'true') return json({ error: 'Los retiros de afiliados aún no están habilitados en producción.' }, 503);
     const body = await request.json(), amount = Number(body.amount), currency = String(body.currency || '').toUpperCase();
     if (!isValidMoneyAmount(amount, currency)) return json({ error: 'Importe inválido: CUP admite hasta 2 decimales y USDC hasta 6.' }, 400);
     if (!String(body.method || '').trim() || !String(body.destination || '').trim()) return json({ error: 'Indica el método y destino del retiro.' }, 400);

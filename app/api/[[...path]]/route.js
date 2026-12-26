@@ -7799,6 +7799,22 @@ function sanitizeBuyerOrder(order) {
       if (!['approved', 'rejected', 'paid'].includes(body.status)) return json({ error: 'Estado de retiro inválido.' }, 400);
       const payout = await db.collection('affiliate_payouts').findOne({ id: path[3] });
       if (!payout || (payout.status !== 'pending_review' && !(payout.status === 'approved' && body.status === 'paid'))) return json({ error: 'Retiro no encontrado o transición no permitida.' }, 409);
+      if (body.status === 'approved' || body.status === 'paid') {
+        const [commissions, otherPayouts] = await Promise.all([
+          db.collection('affiliate_commissions').find({ userId: payout.userId, currency: payout.currency, status: 'approved' }, { projection: { amount: 1 } }).toArray(),
+          db.collection('affiliate_payouts').find({
+            userId: payout.userId,
+            currency: payout.currency,
+            id: { $ne: payout.id },
+            status: { $in: ['pending_review', 'approved', 'paid'] },
+          }, { projection: { amount: 1 } }).toArray(),
+        ]);
+        const approvedTotal = commissions.reduce((total, item) => total + Number(item.amount || 0), 0);
+        const alreadyReserved = otherPayouts.reduce((total, item) => total + Number(item.amount || 0), 0);
+        if (alreadyReserved + Number(payout.amount || 0) > approvedTotal + 0.000001) {
+          return json({ error: 'No se puede aprobar este retiro: el saldo de comisiones aprobadas cambió o fue revertido.' }, 409);
+        }
+      }
       const result = await db.collection('affiliate_payouts').updateOne(
         { id: payout.id, status: payout.status },
         { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500) } }
@@ -9242,7 +9258,7 @@ function sanitizeBuyerOrder(order) {
     try {
       lock = await db.collection('monetization_locks').findOneAndUpdate(
         { _id: lockId, $or: [{ lockUntil: { $lte: now } }, { lockUntil: { $exists: false } }] },
-        { $set: { token: lockToken, lockUntil: new Date(now.getTime() + 60000), updatedAt: now } },
+        { $set: { token: lockToken, lockUntil: new Date(now.getTime() + 300000), updatedAt: now } },
         { upsert: true, returnDocument: 'after' }
       );
     } catch (lockError) {

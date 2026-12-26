@@ -6654,6 +6654,20 @@ function sanitizeBuyerOrder(order) {
       }, 409);
     }
 
+    // Revert affiliate commissions whenever an order is cancelled or its payment fails.
+    // The balance calculator only counts status=approved, so reversed entries cannot be withdrawn.
+    if (status === 'cancelled' || status === 'payment_failed') {
+      await db.collection('affiliate_commissions').updateMany(
+        { orderId: path[2], status: { $in: ['pending', 'approved'] } },
+        { $set: {
+          status: 'reversed',
+          reversedAt: now,
+          reversalReason: status === 'cancelled' ? 'order_cancelled' : 'payment_failed',
+          reversedBy: user.id,
+        } }
+      );
+    }
+
     const updated = await db.collection('orders').findOne({ id: path[2] });
 
     // Send transactional emails based on status change (async, don't block)
@@ -7728,7 +7742,21 @@ function sanitizeBuyerOrder(order) {
       const amount = roundMoney(gross * commissionRateBps / 10000, currency);
       if (!Number.isFinite(amount) || amount <= 0) return json({ error: 'No se pudo calcular la comisión.' }, 400);
       const commission = { id: uuidv4(), orderId: order.id, userId: order.affiliateAttribution.affiliateUserId, affiliateLinkId: order.affiliateAttribution.affiliateLinkId, amount, currency, grossAmount: gross, commissionRateBps, status: 'pending', createdAt: new Date().toISOString(), createdBy: user.id };
-      await db.collection('affiliate_commissions').insertOne(commission);
+      try {
+        await db.collection('affiliate_commissions').insertOne(commission);
+      } catch (insertError) {
+        if (insertError?.code === 11000) return json({ error: 'Este pedido ya tiene una comisión registrada.' }, 409);
+        throw insertError;
+      }
+      // Close the race where cancellation commits while the commission is being inserted.
+      const latestOrder = await db.collection('orders').findOne({ id: order.id }, { projection: { status: 1, paymentStatus: 1 } });
+      if (!latestOrder || latestOrder.paymentStatus !== 'paid' || latestOrder.status === 'cancelled') {
+        await db.collection('affiliate_commissions').updateOne(
+          { id: commission.id, status: 'pending' },
+          { $set: { status: 'reversed', reversedAt: new Date().toISOString(), reversalReason: 'order_not_eligible' } }
+        );
+        return json({ error: 'El pedido dejó de ser elegible; la comisión no fue activada.' }, 409);
+      }
       return json({ commission: { ...commission, _id: undefined } }, 201);
     }
 
@@ -7746,27 +7774,24 @@ function sanitizeBuyerOrder(order) {
     if (path[2] === 'commissions' && path[3] && method === 'PUT') {
       const body = await request.json();
       if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de comisión inválido.' }, 400);
-      const commission = await db.collection('affiliate_commissions').findOne({ id: path[3] });
-      if (!commission || commission.status !== 'pending') return json({ error: 'Comisión no encontrada o ya revisada.' }, 409);
-      const updated = await db.collection('affiliate_commissions').updateOne(
-        { id: commission.id, status: 'pending' },
-        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500) } }
-      );
-      if (!updated.modifiedCount) return json({ error: 'La comisión fue actualizada por otra operación.' }, 409);
-      return json({ ok: true, status: body.status });
-    }
-
-    if (path[2] === 'commissions' && path[3] && method === 'PUT') {
-      const body = await request.json();
-      if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de comisión inválido.' }, 400);
       const commission = await db.collection('affiliate_commissions').findOne({ id: path[3], status: 'pending' });
       if (!commission) return json({ error: 'Comisión no encontrada o ya revisada.' }, 409);
-      const result = await db.collection('affiliate_commissions').updateOne(
+      const order = await db.collection('orders').findOne({ id: commission.orderId }, { projection: { status: 1, paymentStatus: 1 } });
+      const orderIsEligible = order && order.paymentStatus === 'paid' && order.status !== 'cancelled';
+      const finalStatus = body.status === 'approved' && !orderIsEligible ? 'reversed' : body.status;
+      const updated = await db.collection('affiliate_commissions').updateOne(
         { id: commission.id, status: 'pending' },
-        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500) } }
+        { $set: {
+          status: finalStatus,
+          reviewedBy: user.id,
+          reviewedAt: new Date().toISOString(),
+          adminNote: !orderIsEligible ? 'Comisión no aprobada: el pedido ya no es elegible.' : String(body.note || '').slice(0, 500),
+          ...(finalStatus === 'reversed' ? { reversedAt: new Date().toISOString(), reversalReason: 'order_not_eligible' } : {}),
+        } }
       );
-      if (!result.modifiedCount) return json({ error: 'La comisión fue actualizada por otra operación.' }, 409);
-      return json({ ok: true, status: body.status });
+      if (!updated.modifiedCount) return json({ error: 'La comisión fue actualizada por otra operación.' }, 409);
+      if (finalStatus === 'reversed') return json({ ok: true, status: finalStatus, warning: 'El pedido no permite aprobar esta comisión.' }, 409);
+      return json({ ok: true, status: finalStatus });
     }
 
     if (path[2] === 'payouts' && path[3] && method === 'PUT') {

@@ -18,7 +18,7 @@ export default function MonetizacionPage() {
   const [links, setLinks] = useState([]);
   const [commissions, setCommissions] = useState([]);
   const [payouts, setPayouts] = useState([]);
-  const [availableBalance, setAvailableBalance] = useState(0);
+  const [availableBalances, setAvailableBalances] = useState({ CUP: 0, USDC: 0 });
   const [advertiserForm, setAdvertiserForm] = useState({ name: '', kind: 'external_brand', contactEmail: '', website: '' });
   const [campaignForm, setCampaignForm] = useState({ name: '', format: 'banner', currency: 'CUP', budget: '', headline: '', description: '', imageUrl: '', targetUrl: '', startAt: '', endAt: '' });
   const [payoutForm, setPayoutForm] = useState({ amount: '', currency: 'CUP', method: 'transfermovil', destination: '' });
@@ -54,7 +54,7 @@ export default function MonetizacionPage() {
       setLinks(f.links || []);
       setCommissions(f.commissions || []);
       setPayouts(f.payouts || []);
-      setAvailableBalance(Number(f.availableBalance || 0));
+      setAvailableBalances({ CUP: Number(f.availableBalances?.CUP || 0), USDC: Number(f.availableBalances?.USDC || 0) });
       try { setAdminReview(await api('admin/monetization/review')); } catch { setAdminReview(null); }
     } catch (error) {
       setMessage(error.message);
@@ -132,8 +132,15 @@ export default function MonetizacionPage() {
   }
 
   async function requestPayout(event) {
-    event.preventDefault(); setMessage('Enviando solicitud de retiro…');
-    try { await api('affiliates/payouts', { method: 'POST', body: { ...payoutForm, amount: Number(payoutForm.amount) } }); setMessage('Retiro enviado a revisión administrativa.'); await refresh(); }
+    event.preventDefault();
+    const amount = Number(payoutForm.amount);
+    const available = Number(availableBalances[payoutForm.currency] || 0);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > available) {
+      setMessage('El importe supera el saldo disponible en ' + payoutForm.currency + '.');
+      return;
+    }
+    setMessage('Enviando solicitud de retiro…');
+    try { await api('affiliates/payouts', { method: 'POST', body: { ...payoutForm, amount } }); setMessage('Retiro enviado a revisión administrativa.'); await refresh(); }
     catch (error) { setMessage(error.message); }
   }
 
@@ -201,12 +208,16 @@ export default function MonetizacionPage() {
     <section className={cardClass}>
       <div className="mb-3 flex items-center gap-2"><Users className="text-blue-600"/><h2 className="text-lg font-semibold">Programa de afiliados</h2></div>
       {!affiliate ? <button onClick={submitAffiliate} className="rounded-xl bg-blue-600 px-4 py-2 text-white">Activar mi perfil de afiliado</button> : <>
-        <p className="mb-3 text-sm">Estado: <strong>{affiliate.status}</strong> · Saldo disponible: <strong>{availableBalance}</strong></p>
+        <div className="mb-3 grid gap-2 text-sm sm:grid-cols-2">
+          <p>Estado: <strong>{affiliate.status}</strong></p>
+          <p>Disponible en CUP: <strong>{Number(availableBalances.CUP || 0).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CUP</strong></p>
+          <p>Disponible en USDC: <strong>{Number(availableBalances.USDC || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })} USDC</strong></p>
+        </div>
         <button onClick={createLink} className="mb-3 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-white"><PlusCircle size={16}/>Crear enlace</button>
         <div className="space-y-2">{links.map(link=><div key={link.id} className="break-all rounded-xl border p-3 text-sm dark:border-slate-800"><a className="text-blue-600 underline" href={link.url || ('/?ref='+link.code)}>{link.url || link.code}</a><p className="text-xs text-slate-500">{link.clicks || 0} clics</p></div>)}</div>
         <form onSubmit={requestPayout} className="mt-4 grid gap-2 sm:grid-cols-2">
           <input className={inputClass} type="number" min="0.01" step="0.01" required placeholder="Importe a retirar" value={payoutForm.amount} onChange={e=>setPayoutForm({...payoutForm,amount:e.target.value})}/>
-          <select className={inputClass} value={payoutForm.currency} onChange={e=>setPayoutForm({...payoutForm,currency:e.target.value})}><option value="CUP">CUP</option><option value="USDC">USDC</option></select>
+          <label className="text-xs text-slate-500">Moneda · Disponible: {Number(availableBalances[payoutForm.currency] || 0).toLocaleString(payoutForm.currency === 'CUP' ? 'es-ES' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: payoutForm.currency === 'CUP' ? 2 : 6 })} {payoutForm.currency}<select className={inputClass} value={payoutForm.currency} onChange={e=>setPayoutForm({...payoutForm,currency:e.target.value})}><option value="CUP">CUP</option><option value="USDC">USDC</option></select></label>
           <input className={inputClass} required placeholder="Método de pago" value={payoutForm.method} onChange={e=>setPayoutForm({...payoutForm,method:e.target.value})}/>
           <input className={inputClass} required placeholder="Destino de pago" value={payoutForm.destination} onChange={e=>setPayoutForm({...payoutForm,destination:e.target.value})}/>
           <button className="rounded-xl border px-4 py-2 sm:col-span-2 dark:border-slate-700"><Wallet size={16} className="mr-2 inline"/>Solicitar retiro</button>

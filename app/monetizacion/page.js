@@ -21,7 +21,7 @@ export default function MonetizacionPage() {
   const [availableBalances, setAvailableBalances] = useState({ CUP: 0, USDC: 0 });
   const [affiliateRates, setAffiliateRates] = useState({ marketplaceBps: 200, advertisingBps: 1000, brandCampaignBps: 1000, attributionDays: 30 });
   const [affiliateRateForm, setAffiliateRateForm] = useState({ marketplaceBps: '200', advertisingBps: '1000', brandCampaignBps: '1000' });
-  const [monetizationFeatures, setMonetizationFeatures] = useState({ affiliatesEnabled: true, advertisingEnabled: true, brandCampaignsEnabled: true });
+  const [monetizationFeatures, setMonetizationFeatures] = useState({ affiliatesEnabled: false, advertisingEnabled: false, brandCampaignsEnabled: false });
   const [advertiserForm, setAdvertiserForm] = useState({ name: '', kind: 'external_brand', contactEmail: '', website: '' });
   const [campaignForm, setCampaignForm] = useState({ name: '', format: 'banner', currency: 'CUP', budget: '', headline: '', description: '', imageUrl: '', targetUrl: '', startAt: '', endAt: '' });
   const [payoutForm, setPayoutForm] = useState({ amount: '', currency: 'CUP', method: 'transfermovil', destination: '' });
@@ -49,6 +49,11 @@ export default function MonetizacionPage() {
     if (!token) return;
     setLoading(true);
     try {
+      const publicFeatureSettings = await api('monetization/features');
+      setMonetizationFeatures({
+        affiliatesEnabled: false, advertisingEnabled: false, brandCampaignsEnabled: false,
+        ...(publicFeatureSettings.features || {}),
+      });
       const [a, c, f, b, bm] = await Promise.all([
         api('advertisers'),
         api('ads/campaigns'),
@@ -69,7 +74,7 @@ export default function MonetizacionPage() {
         setAdminReview(await api('admin/monetization/review'));
         const settings = await api('admin/monetization/settings');
         if (settings.rates) { setAffiliateRates(settings.rates); setAffiliateRateForm({ marketplaceBps: String(settings.rates.marketplaceBps), advertisingBps: String(settings.rates.advertisingBps), brandCampaignBps: String(settings.rates.brandCampaignBps) }); }
-        if (settings.features) setMonetizationFeatures({ affiliatesEnabled: true, advertisingEnabled: true, brandCampaignsEnabled: true, ...settings.features });
+        if (settings.features) setMonetizationFeatures({ affiliatesEnabled: false, advertisingEnabled: false, brandCampaignsEnabled: false, ...settings.features });
       } catch { setAdminReview(null); }
     } catch (error) {
       setMessage(error.message);
@@ -203,6 +208,7 @@ export default function MonetizacionPage() {
       <button onClick={refresh} disabled={loading} className="inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-sm dark:border-slate-700"><RefreshCw size={16}/>{loading ? 'Actualizando…' : 'Actualizar'}</button>
     </header>
     {message && <p role="status" className="rounded-xl bg-blue-50 p-3 text-sm text-blue-900 dark:bg-blue-950 dark:text-blue-100">{message}</p>}
+    {monetizationFeatures.advertisingEnabled && (
     <section className={cardClass}>
       <div className="mb-3 flex items-center gap-2"><Megaphone className="text-blue-600"/><h2 className="text-lg font-semibold">Perfil de anunciante</h2></div>
       {advertiser ? <p className="text-sm"><strong>{advertiser.name}</strong> · Estado: <strong>{advertiser.status}</strong> · Tipo: {advertiser.kind === 'external_brand' ? 'Marca externa' : 'Negocio del marketplace'}</p> :
@@ -214,6 +220,8 @@ export default function MonetizacionPage() {
           <button className="rounded-xl bg-blue-600 px-4 py-2 font-medium text-white sm:col-span-2">Solicitar registro de anunciante</button>
         </form>}
     </section>
+    )}
+    {monetizationFeatures.advertisingEnabled && (
     <section className={cardClass}>
       <div className="mb-3 flex items-center gap-2"><Megaphone className="text-blue-600"/><h2 className="text-lg font-semibold">Crear publicidad</h2></div>
       <form onSubmit={submitCampaign} className="grid gap-3 sm:grid-cols-2">
@@ -231,6 +239,8 @@ export default function MonetizacionPage() {
       </form>
       <div className="mt-4 space-y-2">{campaigns.map(c=><article key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm dark:border-slate-800"><div><strong>{c.name}</strong><p className="text-xs text-slate-500">{c.budget} {c.currency} · {c.status} · Pago: {c.paymentStatus}</p></div>{c.status==='draft' && <button onClick={()=>submitAdPayment(c)} className="rounded-lg border px-3 py-2 dark:border-slate-700">Enviar pago</button>}</article>)}</div>
     </section>
+    )}
+    {monetizationFeatures.brandCampaignsEnabled && (
     <section className={cardClass}>
       <div className="mb-3 flex items-center gap-2"><Megaphone className="text-blue-600"/><h2 className="text-lg font-semibold">UBIK2 Campaigns · Marcas y colaboraciones</h2></div>
       {advertiser?.status === 'approved' && <form onSubmit={submitBrandCampaign} className="grid gap-3 sm:grid-cols-2">
@@ -245,6 +255,8 @@ export default function MonetizacionPage() {
       </form>}
       <div className="mt-3 space-y-2">{brandCampaigns.map(c=><article key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm dark:border-slate-800"><div><strong>{c.title}</strong><p className="text-xs text-slate-500">{c.objective} · {c.budget} {c.currency} · {c.status} · Pago: {c.paymentStatus || '—'}</p></div>{c.status==='draft' && c.ownerUserId && <button onClick={()=>submitBrandPayment(c)} className="rounded-lg border px-3 py-2 dark:border-slate-700">Enviar pago</button>}{c.status==='active' && <button onClick={()=>joinBrandCampaign(c.id)} className="rounded-lg border px-3 py-2 dark:border-slate-700">Solicitar participación</button>}</article>)}</div>
     </section>
+    )}
+    {monetizationFeatures.affiliatesEnabled && (
     <section className={cardClass}>
       <div className="mb-3 flex items-center gap-2"><Users className="text-blue-600"/><h2 className="text-lg font-semibold">Programa de afiliados</h2></div>
       <div className="mb-3 grid gap-2 rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-900 sm:grid-cols-3">
@@ -275,6 +287,7 @@ export default function MonetizacionPage() {
         <div className="mt-3 text-xs text-slate-500">Retiros solicitados: {payouts.length}</div>
       </>}
     </section>
+    )}
     {adminReview && <section className={cardClass}>
       <h2 className="mb-3 text-lg font-semibold">Administración · Controles de monetización</h2>
       <p className="mb-3 text-xs text-slate-500">Desactivar una modalidad bloquea nuevas altas, campañas o atribuciones de comisiones. No elimina los registros ni modifica saldos ya generados.</p>

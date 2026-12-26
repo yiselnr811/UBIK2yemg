@@ -7609,6 +7609,85 @@ function sanitizeBuyerOrder(order) {
     return json({ ok: true, message: 'Reporte enviado, gracias por tu colaboración.' });
   }
 
+  // ===== UBIK2 MONETIZATION ADMIN ROUTES (before legacy admin router) =====
+  if (path[0] === 'admin' && path[1] === 'monetization') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+
+    if (path[2] === 'review' && method === 'GET') {
+      const [advertisers, payments, campaigns, payouts, brandCampaigns] = await Promise.all([
+        db.collection('advertisers').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('monetization_payments').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('ad_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('affiliate_payouts').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('brand_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+      ]);
+      return json({ advertisers, payments, campaigns, payouts, brandCampaigns });
+    }
+
+    if (path[2] === 'advertisers' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de anunciante inválido.' }, 400);
+      const result = await db.collection('advertisers').updateOne(
+        { id: path[3], status: 'pending_review' },
+        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500), updatedAt: new Date().toISOString() } }
+      );
+      if (!result.modifiedCount) return json({ error: 'Anunciante no encontrado o ya revisado.' }, 409);
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'payments' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['verified', 'rejected'].includes(body.status)) return json({ error: 'Estado de pago inválido.' }, 400);
+      const payment = await db.collection('monetization_payments').findOne({ id: path[3] });
+      if (!payment || payment.status !== 'pending_review') return json({ error: 'Pago no encontrado o ya revisado.' }, 409);
+      const now = new Date().toISOString();
+      const result = await db.collection('monetization_payments').updateOne(
+        { id: payment.id, status: 'pending_review' },
+        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500) } }
+      );
+      if (!result.modifiedCount) return json({ error: 'El pago fue actualizado por otra operación.' }, 409);
+      await db.collection('ad_campaigns').updateOne({ id: payment.campaignId }, { $set: { paymentStatus: body.status, updatedAt: now } });
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'campaigns' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña inválido.' }, 400);
+      const campaign = await db.collection('ad_campaigns').findOne({ id: path[3] });
+      if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+      if (body.status === 'active' && campaign.paymentStatus !== 'verified') return json({ error: 'No se puede activar una campaña sin pago verificado.' }, 409);
+      const now = new Date().toISOString();
+      await db.collection('ad_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, updatedAt: now, adminNote: String(body.note || '').slice(0, 500) } });
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'brand-campaigns' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña de marca inválido.' }, 400);
+      const campaign = await db.collection('brand_campaigns').findOne({ id: path[3] });
+      if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+      const now = new Date().toISOString();
+      await db.collection('brand_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500), updatedAt: now } });
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'payouts' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['approved', 'rejected', 'paid'].includes(body.status)) return json({ error: 'Estado de retiro inválido.' }, 400);
+      const payout = await db.collection('affiliate_payouts').findOne({ id: path[3] });
+      if (!payout || (payout.status !== 'pending_review' && !(payout.status === 'approved' && body.status === 'paid'))) return json({ error: 'Retiro no encontrado o transición no permitida.' }, 409);
+      const result = await db.collection('affiliate_payouts').updateOne(
+        { id: payout.id, status: payout.status },
+        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500) } }
+      );
+      if (!result.modifiedCount) return json({ error: 'El retiro fue actualizado por otra operación.' }, 409);
+      return json({ ok: true, status: body.status });
+    }
+
+    return json({ error: 'Ruta administrativa de monetización no encontrada.' }, 404);
+  }
+
   // ===== ADMIN =====
   if (path[0] === 'admin') {
     const { user, error } = await requireAdmin(request);

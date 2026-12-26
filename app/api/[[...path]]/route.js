@@ -7646,7 +7646,7 @@ function sanitizeBuyerOrder(order) {
         db.collection('advertisers').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('monetization_payments').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('ad_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
-        db.collection('affiliate_payouts').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('affiliate_payouts').find({ status: { $in: ['pending_review', 'approved'] } }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('brand_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('affiliate_commissions').find({ status: 'pending' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
       ]);
@@ -9206,27 +9206,39 @@ function sanitizeBuyerOrder(order) {
     if (error) return error;
     const body = await request.json(), amount = Number(body.amount), currency = String(body.currency || '').toUpperCase();
     if (!Number.isFinite(amount) || amount <= 0 || !['CUP', 'USDC'].includes(currency)) return json({ error: 'Importe o moneda inválidos.' }, 400);
-    const commissions = await db.collection('affiliate_commissions').find({ userId: user.id, status: 'approved', currency }).toArray();
-    const payouts = await db.collection('affiliate_payouts').find({ userId: user.id, currency, status: { $in: ['pending_review', 'approved', 'paid'] } }).toArray();
-    const available = commissions.reduce((n, x) => n + Number(x.amount || 0), 0) - payouts.reduce((n, x) => n + Number(x.amount || 0), 0);
-    if (amount > available + 0.000001) return json({ error: 'El importe supera el saldo disponible.' }, 409);
-    const payout = { id: uuidv4(), userId: user.id, amount, currency, method: String(body.method || '').slice(0, 40), destination: String(body.destination || '').slice(0, 200), status: 'pending_review', createdAt: new Date().toISOString() };
-    if (!payout.method || !payout.destination) return json({ error: 'Indica el método y destino del retiro.' }, 400);
-    await db.collection('affiliate_payouts').insertOne(payout);
-
-    // Recheck after reserving the payout. The pre-insert balance check alone
-    // permits two concurrent requests to reserve the same commission balance.
-    const [latestCommissions, latestPayouts] = await Promise.all([
-      db.collection('affiliate_commissions').find({ userId: user.id, status: 'approved', currency }).toArray(),
-      db.collection('affiliate_payouts').find({ userId: user.id, currency, status: { $in: ['pending_review', 'approved', 'paid'] } }).toArray(),
-    ]);
-    const approvedTotal = latestCommissions.reduce((n, item) => n + Number(item.amount || 0), 0);
-    const reservedTotal = latestPayouts.reduce((n, item) => n + Number(item.amount || 0), 0);
-    if (reservedTotal > approvedTotal + 0.000001) {
-      await db.collection('affiliate_payouts').deleteOne({ id: payout.id, status: 'pending_review' });
-      return json({ error: 'El saldo disponible cambió durante la solicitud. Actualiza el panel e inténtalo de nuevo.' }, 409);
+    if (!String(body.method || '').trim() || !String(body.destination || '').trim()) return json({ error: 'Indica el método y destino del retiro.' }, 400);
+    // Serialize payout reservations per affiliate and currency. This prevents
+    // concurrent requests from reserving the same approved commission balance.
+    const lockId = `affiliate-payout:${user.id}:${currency}`;
+    const lockToken = uuidv4();
+    const now = new Date();
+    let lock;
+    try {
+      lock = await db.collection('monetization_locks').findOneAndUpdate(
+        { _id: lockId, $or: [{ lockUntil: { $lte: now } }, { lockUntil: { $exists: false } }] },
+        { $set: { token: lockToken, lockUntil: new Date(now.getTime() + 15000), updatedAt: now } },
+        { upsert: true, returnDocument: 'after' }
+      );
+    } catch (lockError) {
+      if (lockError?.code === 11000) return json({ error: 'Ya hay una solicitud de retiro en proceso. Inténtalo de nuevo en unos segundos.' }, 409);
+      throw lockError;
     }
-    return json({ payout: { ...payout, _id: undefined } }, 201);
+    if (!lock?.value || lock.value.token !== lockToken) return json({ error: 'No se pudo reservar el saldo para el retiro. Inténtalo de nuevo.' }, 409);
+    try {
+      const [commissions, payouts] = await Promise.all([
+        db.collection('affiliate_commissions').find({ userId: user.id, status: 'approved', currency }).toArray(),
+        db.collection('affiliate_payouts').find({ userId: user.id, currency, status: { $in: ['pending_review', 'approved', 'paid'] } }).toArray(),
+      ]);
+      const approvedTotal = commissions.reduce((n, item) => n + Number(item.amount || 0), 0);
+      const reservedTotal = payouts.reduce((n, item) => n + Number(item.amount || 0), 0);
+      const available = approvedTotal - reservedTotal;
+      if (amount > available + 0.000001) return json({ error: 'El importe supera el saldo disponible.' }, 409);
+      const payout = { id: uuidv4(), userId: user.id, amount, currency, method: String(body.method).trim().slice(0, 40), destination: String(body.destination).trim().slice(0, 200), status: 'pending_review', createdAt: new Date().toISOString() };
+      await db.collection('affiliate_payouts').insertOne(payout);
+      return json({ payout }, 201);
+    } finally {
+      await db.collection('monetization_locks').updateOne({ _id: lockId, token: lockToken }, { $set: { lockUntil: new Date(0) }, $unset: { token: '' } });
+    }
   }
 
   if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'payouts' && path[3] && method === 'PUT') {

@@ -7642,7 +7642,7 @@ function sanitizeBuyerOrder(order) {
     if (error) return error;
 
     if (path[2] === 'review' && method === 'GET') {
-      const [advertisers, payments, campaigns, payouts, brandCampaigns] = await Promise.all([
+      const [advertisers, payments, campaigns, payouts, brandCampaigns, commissions] = await Promise.all([
         db.collection('advertisers').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('monetization_payments').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
         db.collection('ad_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
@@ -7705,6 +7705,7 @@ function sanitizeBuyerOrder(order) {
       if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña de marca inválido.' }, 400);
       const campaign = await db.collection('brand_campaigns').findOne({ id: path[3] });
       if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+      if (body.status === 'active' && campaign.paymentStatus !== 'verified') return json({ error: 'No se puede activar una campaña de marca sin pago verificado.' }, 409);
       const now = new Date().toISOString();
       await db.collection('brand_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500), updatedAt: now } });
       return json({ ok: true, status: body.status });

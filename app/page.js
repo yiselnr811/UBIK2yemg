@@ -3476,6 +3476,16 @@ const Header = ({ t, lang, setLang, dark, setDark, user, business, onLogout, onL
       </div>
 
       <div className="flex items-center gap-1 ml-auto">
+        {user && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => { window.location.href = '/monetizacion'; }}
+            className="hidden sm:inline-flex border-blue-600 text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950"
+          >
+            <TrendingUp className="h-4 w-4 mr-1" /> Monetizar
+          </Button>
+        )}
         <Button
           variant="default"
           size="sm"
@@ -3560,6 +3570,9 @@ const Header = ({ t, lang, setLang, dark, setDark, user, business, onLogout, onL
                   <MapPin className="h-4 w-4 mr-2" /> Solicitar ser transportista
                 </DropdownMenuItem>
               )}
+              <DropdownMenuItem onClick={() => { window.location.href = '/monetizacion'; }}>
+                <TrendingUp className="h-4 w-4 mr-2 text-blue-600" /> Centro de monetización
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={() => setView('buyer-orders')}>
                 <ShoppingBag className="h-4 w-4 mr-2" /> Mis compras y facturas
               </DropdownMenuItem>

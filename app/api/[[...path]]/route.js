@@ -1546,7 +1546,7 @@ async function route(request, method, path) {
     const features = await getMonetizationFeatures();
     if (!features.affiliatesEnabled) return null;
     if (sourceType === 'advertising' && !features.advertisingEnabled) return null;
-    if (sourceType === 'brand' && !features.brandCampaignsEnabled) return null;
+    if (['brand', 'brand_campaign'].includes(sourceType) && !features.brandCampaignsEnabled) return null;
     const attribution = order?.affiliateAttribution || campaign?.affiliateAttribution;
     if (!attribution?.affiliateUserId) return null;
     if (sourceType === 'marketplace') {

@@ -7515,10 +7515,42 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
                             variant={(form.status || currentStatus) === statusOption ? 'default' : 'outline'}
                             className="min-h-11"
                             disabled={!paid || saving}
-                            onClick={() => setSellerOrderForms((old) => ({
-                              ...old,
-                              [order.id]: { ...old[order.id], status: statusOption }
-                            }))}
+                            onClick={async () => {
+                              if (!paid || saving) return;
+                              setSellerOrderSaving((old) => ({ ...old, [order.id]: true }));
+                              setSellerOrderMessage((old) => ({ ...old, [order.id]: null }));
+                              try {
+                                await api(`/seller/orders/${encodeURIComponent(order.id)}`, {
+                                  method: 'PUT',
+                                  token,
+                                  body: {
+                                    status: statusOption,
+                                    trackingNumber: form.trackingNumber ?? order.trackingNumber ?? '',
+                                    trackingCarrier: form.trackingCarrier ?? order.trackingCarrier ?? '',
+                                    notes: form.notes || '',
+                                    deliveryPhotos: form.deliveryPhotos || [],
+                                  },
+                                });
+                                const refreshed = await api('/seller/orders', { token });
+                                setSellerOrders(Array.isArray(refreshed?.orders) ? refreshed.orders.filter((item) => item && typeof item === 'object') : []);
+                                setSellerOrderForms((old) => {
+                                  const next = { ...old };
+                                  delete next[order.id];
+                                  return next;
+                                });
+                                setSellerOrderMessage((old) => ({
+                                  ...old,
+                                  [order.id]: { type: 'success', text: t.orderUpdated },
+                                }));
+                              } catch (error) {
+                                setSellerOrderMessage((old) => ({
+                                  ...old,
+                                  [order.id]: { type: 'error', text: error?.message || t.trackingSaveError },
+                                }));
+                              } finally {
+                                setSellerOrderSaving((old) => ({ ...old, [order.id]: false }));
+                              }
+                            }}
                           >
                             {{
                               processing: t.markPreparing,

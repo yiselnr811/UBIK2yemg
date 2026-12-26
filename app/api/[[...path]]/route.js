@@ -9213,6 +9213,19 @@ function sanitizeBuyerOrder(order) {
     const payout = { id: uuidv4(), userId: user.id, amount, currency, method: String(body.method || '').slice(0, 40), destination: String(body.destination || '').slice(0, 200), status: 'pending_review', createdAt: new Date().toISOString() };
     if (!payout.method || !payout.destination) return json({ error: 'Indica el método y destino del retiro.' }, 400);
     await db.collection('affiliate_payouts').insertOne(payout);
+
+    // Recheck after reserving the payout. The pre-insert balance check alone
+    // permits two concurrent requests to reserve the same commission balance.
+    const [latestCommissions, latestPayouts] = await Promise.all([
+      db.collection('affiliate_commissions').find({ userId: user.id, status: 'approved', currency }).toArray(),
+      db.collection('affiliate_payouts').find({ userId: user.id, currency, status: { $in: ['pending_review', 'approved', 'paid'] } }).toArray(),
+    ]);
+    const approvedTotal = latestCommissions.reduce((n, item) => n + Number(item.amount || 0), 0);
+    const reservedTotal = latestPayouts.reduce((n, item) => n + Number(item.amount || 0), 0);
+    if (reservedTotal > approvedTotal + 0.000001) {
+      await db.collection('affiliate_payouts').deleteOne({ id: payout.id, status: 'pending_review' });
+      return json({ error: 'El saldo disponible cambió durante la solicitud. Actualiza el panel e inténtalo de nuevo.' }, 409);
+    }
     return json({ payout: { ...payout, _id: undefined } }, 201);
   }
 

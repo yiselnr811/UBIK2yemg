@@ -309,10 +309,14 @@ const businessSchema = z.object({
 
 const subscriptionSchema = z.object({
   plan: z.enum(['basico', 'premium']),
-  paymentMethod: z.enum(['usdc', 'transfermovil']).default('usdc'),
+  paymentMethod: z.enum(['usdc', 'transfermovil']).optional(),
+  method: z.enum(['usdc', 'transfermovil']).optional(),
   reference: z.string().max(200).optional(),
   screenshot: z.string().url().optional(),
-});
+}).transform(({ method, paymentMethod, ...data }) => ({
+  ...data,
+  paymentMethod: paymentMethod || method || 'usdc',
+}));
 
 const settingsSchema = z.object({
   usdcWallet: z.string().max(100).optional(),
@@ -4493,8 +4497,11 @@ async function route(request, method, path) {
       businessId: user.businessId,
       userEmail: user.email,
       plan,
-      paymentMethod: paymentMethod || 'usdc',
-      amount: settings.premiumPriceUSD,
+      paymentMethod,
+      currency: paymentMethod === 'transfermovil' ? 'CUP' : 'USDC',
+      amount: paymentMethod === 'transfermovil'
+        ? Number(settings.premiumPriceCUP || (Number(settings.premiumPriceUSD || 0) * Number(settings.usdRate || 120)))
+        : Number(settings.premiumPriceUSD || 0),
       reference: reference || '',
       screenshot: screenshot || '',
       status: 'pending',

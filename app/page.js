@@ -2694,7 +2694,7 @@ const App = () => {
                 {
                   label: 'Más',
                   icon: Menu,
-                  active: view === 'admin' && ['payments', 'crypto-invoices', 'transfermovil', 'reports', 'products', 'settings', 'carriers'].includes(adminTab),
+                  active: view === 'admin' && ['payments', 'crypto-invoices', 'transfermovil', 'reports', 'products', 'settings', 'carriers', 'affiliates'].includes(adminTab),
                   menu: [
                     { label: 'Pagos locales', value: 'payments' },
                     { label: 'Facturas cripto', value: 'crypto-invoices' },
@@ -2703,6 +2703,7 @@ const App = () => {
                     { label: 'Productos', value: 'products' },
                     { label: 'Configuración', value: 'settings' },
                     { label: 'Transportistas', value: 'carriers' },
+                    { label: 'Afiliados y comisiones', value: 'affiliates' },
                   ],
                 },
               ]
@@ -7762,6 +7763,153 @@ const Dashboard = ({ user, business, products: rawProducts, onNew, onEdit, onDel
   );
 };
 
+
+const AffiliateAdminPanel = () => {
+  const [rates, setRates] = useState({ marketplaceBps: 200, advertisingBps: 1000, brandCampaignBps: 1000 });
+  const [review, setReview] = useState({ affiliateProfiles: [], commissions: [], payouts: [] });
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+
+  const request = useCallback(async (path, options = {}) => {
+    const token = typeof window !== 'undefined' ? window.localStorage.getItem('ubik2_token') || '' : '';
+    const response = await fetch('/api/' + path, {
+      method: options.method || 'GET',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      cache: 'no-store',
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'No se pudo completar la operación.');
+    return data;
+  }, []);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [settings, queues] = await Promise.all([
+        request('admin/monetization/settings'),
+        request('admin/monetization/review'),
+      ]);
+      setRates(settings.rates || { marketplaceBps: 200, advertisingBps: 1000, brandCampaignBps: 1000 });
+      setReview({
+        affiliateProfiles: queues.affiliateProfiles || [],
+        commissions: queues.commissions || [],
+        payouts: queues.payouts || [],
+      });
+      setMessage('');
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [request]);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const saveRates = async () => {
+    setSaving(true);
+    try {
+      const result = await request('admin/monetization/settings', {
+        method: 'PUT',
+        body: { rates },
+      });
+      setRates(result.rates);
+      setMessage('Porcentajes guardados. Las nuevas comisiones utilizarán estas tasas.');
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reviewItem = async (kind, id, status) => {
+    try {
+      await request('admin/monetization/' + kind + '/' + encodeURIComponent(id), {
+        method: 'PUT',
+        body: { status },
+      });
+      setMessage('Cambio guardado correctamente.');
+      await refresh();
+    } catch (error) {
+      setMessage(error.message);
+    }
+  };
+
+  const pct = (value) => (Number(value || 0) / 100).toFixed(2);
+  const setPct = (field, value) => setRates((old) => ({ ...old, [field]: Math.round(Number(value || 0) * 100) }));
+
+  return (
+    <div className="space-y-5">
+      <Card>
+        <CardContent className="p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold">Configuración de comisiones</h2>
+              <p className="text-sm text-muted-foreground">Los porcentajes se guardan en la configuración central del programa y se aplican a las nuevas comisiones.</p>
+            </div>
+            <Button type="button" variant="outline" onClick={refresh} disabled={loading}>Actualizar</Button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div><Label>Marketplace (%)</Label><Input type="number" min="0" max="30" step="0.01" value={pct(rates.marketplaceBps)} onChange={(e) => setPct('marketplaceBps', e.target.value)} /></div>
+            <div><Label>Publicidad contratada (%)</Label><Input type="number" min="0" max="30" step="0.01" value={pct(rates.advertisingBps)} onChange={(e) => setPct('advertisingBps', e.target.value)} /></div>
+            <div><Label>Campañas de marcas (%)</Label><Input type="number" min="0" max="30" step="0.01" value={pct(rates.brandCampaignBps)} onChange={(e) => setPct('brandCampaignBps', e.target.value)} /></div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="button" onClick={saveRates} disabled={saving || loading}>{saving ? 'Guardando…' : 'Guardar porcentajes'}</Button>
+            <span className="text-xs text-muted-foreground">Límite permitido por el servidor: 0–30% por categoría.</span>
+          </div>
+          {message && <p role="status" className="rounded-md border border-border bg-muted/40 p-3 text-sm">{message}</p>}
+        </CardContent>
+      </Card>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {[
+          ['Afiliados registrados', review.affiliateProfiles.length],
+          ['Comisiones por revisar', review.commissions.length],
+          ['Retiros en revisión', review.payouts.filter((item) => item.status === 'pending_review').length],
+        ].map(([label, value]) => <Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="text-2xl font-bold">{value}</p></CardContent></Card>)}
+      </div>
+
+      <Card>
+        <CardContent className="p-4 space-y-3">
+          <h2 className="text-lg font-bold">Afiliados registrados</h2>
+          {review.affiliateProfiles.length === 0 ? <p className="text-sm text-muted-foreground">No hay perfiles de afiliados registrados.</p> :
+            review.affiliateProfiles.map((affiliate) => <div key={affiliate.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3">
+              <div><p className="font-semibold">{affiliate.name || affiliate.email || affiliate.userId}</p><p className="text-xs text-muted-foreground">{affiliate.email || affiliate.userId} · Alta: {affiliate.createdAt ? new Date(affiliate.createdAt).toLocaleDateString() : '—'}</p></div>
+              <Badge variant={affiliate.status === 'active' ? 'default' : 'secondary'}>{affiliate.status || 'sin estado'}</Badge>
+            </div>)}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-4 space-y-3">
+          <h2 className="text-lg font-bold">Comisiones pendientes de revisión</h2>
+          {review.commissions.length === 0 ? <p className="text-sm text-muted-foreground">No hay comisiones pendientes.</p> :
+            review.commissions.map((commission) => <div key={commission.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-border p-3">
+              <div className="min-w-0"><p className="font-semibold">{commission.amount} {commission.currency} · {commission.sourceType || 'marketplace'}</p><p className="text-xs text-muted-foreground break-all">Afiliado: {commission.userId} · Base: {commission.baseAmount} · Tasa: {pct(commission.commissionRateBps)}%</p></div>
+              <div className="flex gap-2"><Button size="sm" onClick={() => reviewItem('commissions', commission.id, 'approved')}>Aprobar</Button><Button size="sm" variant="outline" className="text-destructive" onClick={() => reviewItem('commissions', commission.id, 'rejected')}>Rechazar</Button></div>
+            </div>)}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-4 space-y-3">
+          <div><h2 className="text-lg font-bold">Solicitudes de retiro</h2><p className="text-xs text-muted-foreground">La aprobación administrativa no realiza una transferencia. Los retiros siguen bloqueados por configuración de producción hasta una habilitación independiente.</p></div>
+          {review.payouts.length === 0 ? <p className="text-sm text-muted-foreground">No hay retiros pendientes.</p> :
+            review.payouts.map((payout) => <div key={payout.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-border p-3">
+              <div className="min-w-0"><p className="font-semibold">{payout.amount} {payout.currency}</p><p className="text-xs text-muted-foreground break-all">Afiliado: {payout.userId} · Método: {payout.method || '—'} · Estado: {payout.status}</p><p className="text-xs text-muted-foreground break-all">Destino: {payout.destination || '—'}</p></div>
+              <div className="flex flex-wrap gap-2">
+                {payout.status === 'pending_review' && <><Button size="sm" onClick={() => reviewItem('payouts', payout.id, 'approved')}>Aprobar solicitud</Button><Button size="sm" variant="outline" className="text-destructive" onClick={() => reviewItem('payouts', payout.id, 'rejected')}>Rechazar</Button></>}
+                {payout.status === 'approved' && <Button size="sm" variant="outline" onClick={() => reviewItem('payouts', payout.id, 'paid')}>Marcar pagado</Button>}
+              </div>
+            </div>)}
+        </CardContent>
+      </Card>
+    </div>
+  );
+};
+
 // ============ ADMIN ============
 const AdminDashboard = ({ t, data, settings, setSettings, onApprove, onReject, onUpdateOrder, onUpdateUser, onDeleteUser, onUpdateBusiness, onDeleteBusiness, onDeleteProduct, onResolveReport, onSaveSettings, savingSettings, tab, setTab, onRefresh, compressLogo, businessTypes, onApproveCryptoInvoice, onRejectCryptoInvoice, rejectCryptoInvoiceId, setRejectCryptoInvoiceId, rejectCryptoReason, setRejectCryptoReason, getOrderStatusLabel, onReviewCarrier, onRevokeSmsGatewayDevice }) => {
   const [editBiz, setEditBiz] = useState(null);
@@ -7824,6 +7972,7 @@ const AdminDashboard = ({ t, data, settings, setSettings, onApprove, onReject, o
           <TabsTrigger value="products">Productos</TabsTrigger>
           <TabsTrigger value="settings">Configuración</TabsTrigger>
           <TabsTrigger value="sms-gateway">Gateway SMS ({smsGatewayDevices.length})</TabsTrigger>
+          <TabsTrigger value="affiliates">Afiliados</TabsTrigger>
           <TabsTrigger value="carriers">Transportistas {pendingCarriers.length > 0 && <Badge className="ml-2 bg-amber-500 text-black border-0">{pendingCarriers.length}</Badge>}</TabsTrigger>
         </TabsList>
 
@@ -8332,6 +8481,10 @@ const AdminDashboard = ({ t, data, settings, setSettings, onApprove, onReject, o
               </CardContent>
             </Card>
           ))}
+        </TabsContent>
+
+        <TabsContent value="affiliates" className="mt-4">
+          <AffiliateAdminPanel />
         </TabsContent>
 
         <TabsContent value="settings" className="mt-4">

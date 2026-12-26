@@ -9054,6 +9054,85 @@ function sanitizeBuyerOrder(order) {
     return json({ ok: true, status: body.status });
   }
 
+
+  if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'review' && method === 'GET') {
+    const { error } = await requireAdmin(request);
+    if (error) return error;
+    const [advertisers, payments, campaigns, payouts] = await Promise.all([
+      db.collection('advertisers').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+      db.collection('monetization_payments').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+      db.collection('ad_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+      db.collection('affiliate_payouts').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+    ]);
+    return json({ advertisers, payments, campaigns, payouts });
+  }
+
+  if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'advertisers' && path[3] && method === 'PUT') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+    const body = await request.json();
+    if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de anunciante inválido.' }, 400);
+    const updated = await db.collection('advertisers').updateOne(
+      { id: path[3], status: 'pending_review' },
+      { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500), updatedAt: new Date().toISOString() } }
+    );
+    if (!updated.modifiedCount) return json({ error: 'Anunciante no encontrado o ya revisado.' }, 409);
+    return json({ ok: true, status: body.status });
+  }
+
+  if (path[0] === 'brand-campaigns' && !path[1] && method === 'GET') {
+    const campaigns = await db.collection('brand_campaigns').find({ status: 'active' }, { projection: { _id: 0, advertiserId: 0, ownerUserId: 0, adminNote: 0 } }).sort({ createdAt: -1 }).limit(50).toArray();
+    return json({ campaigns });
+  }
+
+  if (path[0] === 'brand-campaigns' && !path[1] && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const advertiser = await db.collection('advertisers').findOne({ ownerUserId: user.id, status: 'approved' });
+    if (!advertiser) return json({ error: 'Se requiere un perfil de anunciante aprobado.' }, 403);
+    const body = await request.json();
+    const title = String(body.title || '').trim().slice(0, 140);
+    const description = String(body.description || '').trim().slice(0, 2000);
+    const objective = ['awareness', 'traffic', 'sales', 'engagement'].includes(body.objective) ? body.objective : null;
+    const currency = String(body.currency || '').toUpperCase();
+    const budget = Number(body.budget);
+    const startsAt = Date.parse(body.startsAt), endsAt = Date.parse(body.endsAt);
+    if (!title || !description || !objective || !['CUP', 'USDC'].includes(currency) || !Number.isFinite(budget) || budget <= 0 || !Number.isFinite(startsAt) || !Number.isFinite(endsAt) || endsAt <= startsAt) {
+      return json({ error: 'Completa título, descripción, objetivo, presupuesto, moneda y fechas válidas.' }, 400);
+    }
+    const campaign = { id: uuidv4(), advertiserId: advertiser.id, ownerUserId: user.id, title, description, objective, currency, budget, startsAt: new Date(startsAt).toISOString(), endsAt: new Date(endsAt).toISOString(), status: 'pending_review', participants: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    await db.collection('brand_campaigns').insertOne(campaign);
+    const { _id, ...publicCampaign } = campaign;
+    return json({ campaign: publicCampaign }, 201);
+  }
+
+  if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'brand-campaigns' && path[3] && method === 'PUT') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+    const body = await request.json();
+    if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña de marca inválido.' }, 400);
+    const campaign = await db.collection('brand_campaigns').findOne({ id: path[3] });
+    if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+    const now = new Date().toISOString();
+    await db.collection('brand_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500), updatedAt: now } });
+    return json({ ok: true, status: body.status });
+  }
+
+  if (path[0] === 'brand-campaigns' && path[1] && path[2] === 'join' && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    if (user.accountType !== 'seller' || !user.businessId) return json({ error: 'Solo vendedores con negocio asociado pueden participar.' }, 403);
+    const campaign = await db.collection('brand_campaigns').findOne({ id: path[1], status: 'active' });
+    if (!campaign || Date.parse(campaign.endsAt) <= Date.now()) return json({ error: 'Campaña no disponible.' }, 404);
+    const business = await db.collection('businesses').findOne({ id: user.businessId, userId: user.id });
+    if (!business) return json({ error: 'Negocio no válido.' }, 403);
+    await db.collection('brand_campaigns').updateOne(
+      { id: campaign.id, status: 'active', 'participants.businessId': { $ne: business.id } },
+      { $push: { participants: { businessId: business.id, businessName: business.name, userId: user.id, joinedAt: new Date().toISOString(), status: 'pending_review' } } }
+    );
+    return json({ ok: true, message: 'Solicitud de participación enviada.' });
+  }
+
   return json({ error: 'Ruta no encontrada' }, 404);
 }
 

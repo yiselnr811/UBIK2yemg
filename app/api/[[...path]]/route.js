@@ -14,6 +14,7 @@ import { parseUnits, formatUnits, isAddress } from 'viem';
 import { verifyCryptoInvoice, verifyPendingInvoices, isValidTronAddress } from '@/lib/crypto-verify';
 import { isValidCubanLocation } from '@/lib/cuba-locations';
 import { checkPrivyConnection } from '@/lib/privy-server';
+import { calculateAffiliateBalances, canSettleAffiliatePayout, isValidMoneyAmount, roundMoney } from '@/lib/affiliate-balance.mjs';
 
 // Defensive: an undefined MONGO_URL makes the Mongo driver throw the cryptic
 // "Cannot read properties of undefined (reading 'startsWith')". Fallback + warn.
@@ -309,10 +310,14 @@ const businessSchema = z.object({
 
 const subscriptionSchema = z.object({
   plan: z.enum(['basico', 'premium']),
-  paymentMethod: z.enum(['usdc', 'transfermovil']).default('usdc'),
+  paymentMethod: z.enum(['usdc', 'transfermovil']).optional(),
+  method: z.enum(['usdc', 'transfermovil']).optional(),
   reference: z.string().max(200).optional(),
   screenshot: z.string().url().optional(),
-});
+}).transform(({ method, paymentMethod, ...data }) => ({
+  ...data,
+  paymentMethod: paymentMethod || method || 'usdc',
+}));
 
 const settingsSchema = z.object({
   usdcWallet: z.string().max(100).optional(),
@@ -347,6 +352,7 @@ const createOrderSchema = z.object({
   shippingEmail: z.string().email().max(254).optional(),
   shippingNotes: z.string().max(1000).optional(),
   idempotencyKey: z.string().min(10).max(100).optional(), // for duplicate prevention
+  affiliateCode: z.string().regex(/^[A-F0-9]{12}$/).optional(),
 });
 
 const updateOrderStatusSchema = z.object({
@@ -1140,6 +1146,23 @@ async function ensureIndexes(db) {
       // Payments
       db.collection('payments').createIndex({ userId: 1, createdAt: -1 }),
       db.collection('payments').createIndex({ status: 1, createdAt: -1 }),
+      // Monetization: deterministic IDs and lookup paths for moderation and dashboards.
+      db.collection('advertisers').createIndex({ ownerUserId: 1 }, { unique: true, name: 'advertiser_owner_unique' }),
+      db.collection('ad_campaigns').createIndex({ id: 1 }, { unique: true, name: 'ad_campaign_id_unique' }),
+      db.collection('ad_campaigns').createIndex({ ownerUserId: 1, createdAt: -1 }),
+      db.collection('monetization_payments').createIndex({ id: 1 }, { unique: true, name: 'monetization_payment_id_unique' }),
+      db.collection('monetization_payments').createIndex({ campaignId: 1, status: 1 }),
+      db.collection('brand_campaigns').createIndex({ id: 1 }, { unique: true, name: 'brand_campaign_id_unique' }),
+      db.collection('brand_campaigns').createIndex({ status: 1, startsAt: 1, endsAt: 1 }),
+      db.collection('affiliate_profiles').createIndex({ userId: 1 }, { unique: true, name: 'affiliate_profile_user_unique' }),
+      db.collection('affiliate_links').createIndex({ code: 1 }, { unique: true, name: 'affiliate_link_code_unique' }),
+      db.collection('affiliate_links').createIndex({ userId: 1, createdAt: -1 }),
+      db.collection('affiliate_clicks').createIndex({ eventId: 1 }, { unique: true, name: 'affiliate_click_event_unique' }),
+      db.collection('affiliate_clicks').createIndex({ userId: 1, createdAt: -1 }),
+      db.collection('affiliate_commissions').createIndex({ id: 1 }, { unique: true, name: 'affiliate_commission_id_unique' }),
+      db.collection('affiliate_commissions').createIndex({ orderId: 1 }, { unique: true, partialFilterExpression: { orderId: { $type: 'string' } }, name: 'affiliate_commission_order_unique' }),
+      db.collection('affiliate_payouts').createIndex({ id: 1 }, { unique: true, name: 'affiliate_payout_id_unique' }),
+      db.collection('affiliate_payouts').createIndex({ userId: 1, status: 1, createdAt: -1 }),
       // Orders
       db.collection('orders').createIndex({ id: 1 }, { unique: true }).catch(() => {}),
       db.collection('settlement_ledger').createIndex({ publicInvoiceId: 1 }, { unique: true, name: 'settlement_invoice_unique' }).catch((err) => { console.error('[MongoDB] Error creando índice único settlement_ledger:', err?.message || err); err.criticalSettlementLedgerIndex = true; throw err; }),
@@ -4493,8 +4516,11 @@ async function route(request, method, path) {
       businessId: user.businessId,
       userEmail: user.email,
       plan,
-      paymentMethod: paymentMethod || 'usdc',
-      amount: settings.premiumPriceUSD,
+      paymentMethod,
+      currency: paymentMethod === 'transfermovil' ? 'CUP' : 'USDC',
+      amount: paymentMethod === 'transfermovil'
+        ? (settings.premiumPriceCUP != null ? Number(settings.premiumPriceCUP) : Number(settings.premiumPriceUSD || 0) * Number(settings.usdRate || 120))
+        : Number(settings.premiumPriceUSD || 0),
       reference: reference || '',
       screenshot: screenshot || '',
       status: 'pending',
@@ -4528,6 +4554,14 @@ return json({ payments: out });
       return json({ error: 'Datos inválidos', details: parsed.error.flatten().fieldErrors }, 400);
     }
     const { items, shippingName, shippingPhone, shippingAddress, shippingProvince, shippingMunicipality, shippingRecipientId, shippingEmail, shippingNotes, idempotencyKey } = parsed.data;
+    let affiliateAttribution = null;
+    if (parsed.data.affiliateCode) {
+      const affiliateLink = await db.collection('affiliate_links').findOne({ code: parsed.data.affiliateCode, userId: { $ne: user.id } });
+      if (!affiliateLink) return json({ error: 'El código de afiliado no es válido.' }, 400);
+      const affiliateProfile = await db.collection('affiliate_profiles').findOne({ userId: affiliateLink.userId, status: 'active' });
+      if (!affiliateProfile) return json({ error: 'El afiliado ya no está activo.' }, 400);
+      affiliateAttribution = { affiliateUserId: affiliateLink.userId, affiliateLinkId: affiliateLink.id, code: affiliateLink.code, attributedAt: new Date().toISOString() };
+    }
     const deliveryMethod = parsed.data.deliveryMethod || 'pickup';
 
     // Idempotency: if key provided and order exists, return existing
@@ -4799,6 +4833,7 @@ return json({ payments: out });
       ...(localPaymentAmountCUP !== null ? { localPaymentAmountCUP } : {}),
       paymentMethod,
       paymentDetails,
+      ...(affiliateAttribution ? { affiliateAttribution } : {}),
       deliveryMethod,
       shipping: {
         deliveryMethod,
@@ -6619,6 +6654,20 @@ function sanitizeBuyerOrder(order) {
       }, 409);
     }
 
+    // Revert affiliate commissions whenever an order is cancelled or its payment fails.
+    // The balance calculator only counts status=approved, so reversed entries cannot be withdrawn.
+    if (status === 'cancelled' || status === 'payment_failed') {
+      await db.collection('affiliate_commissions').updateMany(
+        { orderId: path[2], status: { $in: ['pending', 'approved'] } },
+        { $set: {
+          status: 'reversed',
+          reversedAt: now,
+          reversalReason: status === 'cancelled' ? 'order_cancelled' : 'payment_failed',
+          reversedBy: user.id,
+        } }
+      );
+    }
+
     const updated = await db.collection('orders').findOne({ id: path[2] });
 
     // Send transactional emails based on status change (async, don't block)
@@ -7600,6 +7649,184 @@ function sanitizeBuyerOrder(order) {
     };
     await db.collection('reports').insertOne(report);
     return json({ ok: true, message: 'Reporte enviado, gracias por tu colaboración.' });
+  }
+
+  // ===== UBIK2 MONETIZATION ADMIN ROUTES (before legacy admin router) =====
+  if (path[0] === 'admin' && path[1] === 'monetization') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+
+    if (path[2] === 'review' && method === 'GET') {
+      const [advertisers, payments, campaigns, payouts, brandCampaigns, commissions] = await Promise.all([
+        db.collection('advertisers').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('monetization_payments').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('ad_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('affiliate_payouts').find({ status: { $in: ['pending_review', 'approved'] } }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('brand_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+        db.collection('affiliate_commissions').find({ status: 'pending' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+      ]);
+      return json({ advertisers, payments, campaigns, payouts, brandCampaigns, commissions });
+    }
+
+    if (path[2] === 'advertisers' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de anunciante inválido.' }, 400);
+      const result = await db.collection('advertisers').updateOne(
+        { id: path[3], status: 'pending_review' },
+        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500), updatedAt: new Date().toISOString() } }
+      );
+      if (!result.modifiedCount) return json({ error: 'Anunciante no encontrado o ya revisado.' }, 409);
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'payments' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['verified', 'rejected'].includes(body.status)) return json({ error: 'Estado de pago inválido.' }, 400);
+      const payment = await db.collection('monetization_payments').findOne({ id: path[3] });
+      if (!payment || payment.status !== 'pending_review') return json({ error: 'Pago no encontrado o ya revisado.' }, 409);
+      const now = new Date().toISOString();
+      const result = await db.collection('monetization_payments').updateOne(
+        { id: payment.id, status: 'pending_review' },
+        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500) } }
+      );
+      if (!result.modifiedCount) return json({ error: 'El pago fue actualizado por otra operación.' }, 409);
+      if (payment.campaignType === 'brand') {
+        await db.collection('brand_campaigns').updateOne(
+          { id: payment.campaignId },
+          { $set: { paymentStatus: body.status, status: body.status === 'verified' ? 'pending_review' : 'draft', updatedAt: now } }
+        );
+      } else {
+        await db.collection('ad_campaigns').updateOne(
+          { id: payment.campaignId },
+          { $set: { paymentStatus: body.status, status: body.status === 'verified' ? 'pending_review' : 'draft', updatedAt: now } }
+        );
+      }
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'campaigns' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña inválido.' }, 400);
+      const campaign = await db.collection('ad_campaigns').findOne({ id: path[3] });
+      if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+      if (body.status === 'active' && campaign.paymentStatus !== 'verified') return json({ error: 'No se puede activar una campaña sin pago verificado.' }, 409);
+      const now = new Date().toISOString();
+      await db.collection('ad_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, updatedAt: now, adminNote: String(body.note || '').slice(0, 500) } });
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'brand-campaigns' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña de marca inválido.' }, 400);
+      const campaign = await db.collection('brand_campaigns').findOne({ id: path[3] });
+      if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+      if (body.status === 'active' && campaign.paymentStatus !== 'verified') return json({ error: 'No se puede activar una campaña de marca sin pago verificado.' }, 409);
+      const now = new Date().toISOString();
+      await db.collection('brand_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500), updatedAt: now } });
+      return json({ ok: true, status: body.status });
+    }
+
+
+    if (path[2] === 'orders' && path[3] && path[4] === 'commission' && method === 'POST') {
+      const body = await request.json();
+      const order = await db.collection('orders').findOne({ id: path[3] });
+      if (!order) return json({ error: 'Pedido no encontrado.' }, 404);
+      if (order.paymentStatus !== 'paid' || order.status === 'cancelled') return json({ error: 'Solo se pueden atribuir comisiones a pedidos pagados y no cancelados.' }, 409);
+      if (!order.affiliateAttribution?.affiliateUserId) return json({ error: 'El pedido no tiene atribución de afiliado.' }, 409);
+      const commissionRateBps = Number(body.commissionRateBps);
+      if (!Number.isInteger(commissionRateBps) || commissionRateBps < 1 || commissionRateBps > 3000) return json({ error: 'La comisión debe estar entre 1 y 3000 puntos básicos.' }, 400);
+      const existing = await db.collection('affiliate_commissions').findOne({ orderId: order.id });
+      if (existing) return json({ error: 'Este pedido ya tiene una comisión registrada.' }, 409);
+      const gross = Number(order.total || 0);
+      const currency = order.currency || 'CUP';
+      const amount = roundMoney(gross * commissionRateBps / 10000, currency);
+      if (!Number.isFinite(amount) || amount <= 0) return json({ error: 'No se pudo calcular la comisión.' }, 400);
+      const commission = { id: uuidv4(), orderId: order.id, userId: order.affiliateAttribution.affiliateUserId, affiliateLinkId: order.affiliateAttribution.affiliateLinkId, amount, currency, grossAmount: gross, commissionRateBps, status: 'pending', createdAt: new Date().toISOString(), createdBy: user.id };
+      try {
+        await db.collection('affiliate_commissions').insertOne(commission);
+      } catch (insertError) {
+        if (insertError?.code === 11000) return json({ error: 'Este pedido ya tiene una comisión registrada.' }, 409);
+        throw insertError;
+      }
+      // Close the race where cancellation commits while the commission is being inserted.
+      const latestOrder = await db.collection('orders').findOne({ id: order.id }, { projection: { status: 1, paymentStatus: 1 } });
+      if (!latestOrder || latestOrder.paymentStatus !== 'paid' || latestOrder.status === 'cancelled') {
+        await db.collection('affiliate_commissions').updateOne(
+          { id: commission.id, status: 'pending' },
+          { $set: { status: 'reversed', reversedAt: new Date().toISOString(), reversalReason: 'order_not_eligible' } }
+        );
+        return json({ error: 'El pedido dejó de ser elegible; la comisión no fue activada.' }, 409);
+      }
+      return json({ commission: { ...commission, _id: undefined } }, 201);
+    }
+
+    if (path[2] === 'brand-campaigns' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña de marca inválido.' }, 400);
+      const campaign = await db.collection('brand_campaigns').findOne({ id: path[3] });
+      if (!campaign) return json({ error: 'Campaña de marca no encontrada.' }, 404);
+      if (body.status === 'active' && campaign.paymentStatus !== 'verified') return json({ error: 'No se puede activar una campaña de marca sin pago verificado.' }, 409);
+      const now = new Date().toISOString();
+      await db.collection('brand_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500), updatedAt: now } });
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'commissions' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de comisión inválido.' }, 400);
+      const commission = await db.collection('affiliate_commissions').findOne({ id: path[3], status: 'pending' });
+      if (!commission) return json({ error: 'Comisión no encontrada o ya revisada.' }, 409);
+      const order = await db.collection('orders').findOne({ id: commission.orderId }, { projection: { status: 1, paymentStatus: 1 } });
+      const orderIsEligible = order && order.paymentStatus === 'paid' && order.status !== 'cancelled';
+      const finalStatus = body.status === 'approved' && !orderIsEligible ? 'reversed' : body.status;
+      const updated = await db.collection('affiliate_commissions').updateOne(
+        { id: commission.id, status: 'pending' },
+        { $set: {
+          status: finalStatus,
+          reviewedBy: user.id,
+          reviewedAt: new Date().toISOString(),
+          adminNote: !orderIsEligible ? 'Comisión no aprobada: el pedido ya no es elegible.' : String(body.note || '').slice(0, 500),
+          ...(finalStatus === 'reversed' ? { reversedAt: new Date().toISOString(), reversalReason: 'order_not_eligible' } : {}),
+        } }
+      );
+      if (!updated.modifiedCount) return json({ error: 'La comisión fue actualizada por otra operación.' }, 409);
+      if (finalStatus === 'reversed') return json({ ok: true, status: finalStatus, warning: 'El pedido no permite aprobar esta comisión.' }, 409);
+      return json({ ok: true, status: finalStatus });
+    }
+
+    if (path[2] === 'payouts' && path[3] && method === 'PUT') {
+      if (process.env.ENABLE_AFFILIATE_PAYOUTS !== 'true') return json({ error: 'Los retiros de afiliados aún no están habilitados en producción.' }, 503);
+      const body = await request.json();
+      if (!['approved', 'rejected', 'paid'].includes(body.status)) return json({ error: 'Estado de retiro inválido.' }, 400);
+      const payout = await db.collection('affiliate_payouts').findOne({ id: path[3] });
+      const allowedTransition = payout && (
+        (payout.status === 'pending_review' && ['approved', 'rejected'].includes(body.status)) ||
+        (payout.status === 'approved' && body.status === 'paid')
+      );
+      if (!allowedTransition) return json({ error: 'Retiro no encontrado o transición no permitida.' }, 409);
+      if (body.status === 'approved' || body.status === 'paid') {
+        const [commissions, otherPayouts] = await Promise.all([
+          db.collection('affiliate_commissions').find({ userId: payout.userId, currency: payout.currency, status: 'approved' }, { projection: { userId: 1, currency: 1, status: 1, amount: 1 } }).toArray(),
+          db.collection('affiliate_payouts').find({
+            userId: payout.userId,
+            currency: payout.currency,
+            id: { $ne: payout.id },
+            status: { $in: ['pending_review', 'approved', 'paid'] },
+          }, { projection: { userId: 1, currency: 1, status: 1, amount: 1 } }).toArray(),
+        ]);
+        if (!canSettleAffiliatePayout(commissions, [...otherPayouts, payout], payout)) {
+          return json({ error: 'No se puede aprobar este retiro: el saldo de comisiones aprobadas cambió o fue revertido.' }, 409);
+        }
+      }
+      const result = await db.collection('affiliate_payouts').updateOne(
+        { id: payout.id, status: payout.status },
+        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500) } }
+      );
+      if (!result.modifiedCount) return json({ error: 'El retiro fue actualizado por otra operación.' }, 409);
+      return json({ ok: true, status: body.status });
+    }
+
+    return json({ error: 'Ruta administrativa de monetización no encontrada.' }, 404);
   }
 
   // ===== ADMIN =====
@@ -8865,6 +9092,317 @@ function sanitizeBuyerOrder(order) {
       message: 'Revisión guardada',
       status: parsed.data.status,
     });
+  }
+
+
+  // ===== UBIK2 MONETIZATION: advertiser profiles, ads, and affiliates =====
+  // Manual payment verification is intentional: campaigns never activate from client claims.
+  if (path[0] === 'advertisers' && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const body = await request.json();
+    const name = String(body.name || '').trim().slice(0, 120);
+    const kind = body.kind === 'external_brand' ? 'external_brand' : 'marketplace_business';
+    const contactEmail = String(body.contactEmail || user.email || '').trim().slice(0, 160);
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) return json({ error: 'Nombre y correo de contacto válidos son obligatorios.' }, 400);
+    const existing = await db.collection('advertisers').findOne({ ownerUserId: user.id });
+    const advertiser = { id: existing?.id || uuidv4(), ownerUserId: user.id, name, kind, contactEmail, contactPhone: String(body.contactPhone || '').trim().slice(0, 40), website: String(body.website || '').trim().slice(0, 300), status: existing?.status || 'pending_review', createdAt: existing?.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() };
+    await db.collection('advertisers').updateOne({ ownerUserId: user.id }, { $set: advertiser }, { upsert: true });
+    return json({ advertiser });
+  }
+
+  if (path[0] === 'advertisers' && method === 'GET') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const advertiser = await db.collection('advertisers').findOne({ ownerUserId: user.id }, { projection: { _id: 0 } });
+    return json({ advertiser });
+  }
+
+  if (path[0] === 'ads' && path[1] === 'campaigns' && !path[2] && method === 'GET') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const campaigns = await db.collection('ad_campaigns').find(user.role === 'admin' ? {} : { ownerUserId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray();
+    return json({ campaigns });
+  }
+
+  if (path[0] === 'ads' && path[1] === 'campaigns' && !path[2] && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const advertiser = await db.collection('advertisers').findOne({ ownerUserId: user.id, status: 'approved' });
+    if (!advertiser) return json({ error: 'Registra un anunciante y espera su aprobación antes de crear campañas.' }, 403);
+    const body = await request.json();
+    const name = String(body.name || '').trim().slice(0, 120);
+    const format = ['banner', 'sponsored_product', 'featured_business', 'sponsored_post', 'promotion'].includes(body.format) ? body.format : null;
+    const currency = String(body.currency || '').toUpperCase();
+    const budget = Number(body.budget);
+    const headline = String(body.creative?.headline || '').trim().slice(0, 120);
+    const description = String(body.creative?.description || '').trim().slice(0, 1000);
+    const imageUrl = String(body.creative?.imageUrl || '').trim().slice(0, 1000);
+    const targetUrl = String(body.creative?.targetUrl || '').trim().slice(0, 1000);
+    const startAt = Date.parse(body.startAt), endAt = Date.parse(body.endAt);
+    let validTarget = false;
+    try { const target = new URL(targetUrl); validTarget = ['http:', 'https:'].includes(target.protocol); } catch {}
+    if (!name || !format || !['CUP', 'USDC'].includes(currency) || !Number.isFinite(budget) || budget <= 0 || !headline || !validTarget || !Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) {
+      return json({ error: 'Datos inválidos: revisa nombre, formato, moneda, presupuesto, creatividad, URL y fechas.' }, 400);
+    }
+    const campaign = { id: uuidv4(), advertiserId: advertiser.id, ownerUserId: user.id, name, format, currency, budget: Math.round(budget * (currency === 'CUP' ? 100 : 1000000)) / (currency === 'CUP' ? 100 : 1000000), creative: { headline, description, imageUrl, targetUrl }, targeting: { province: String(body.targeting?.province || '').trim().slice(0, 100), municipality: String(body.targeting?.municipality || '').trim().slice(0, 100) }, startAt: new Date(startAt).toISOString(), endAt: new Date(endAt).toISOString(), status: 'draft', paymentStatus: 'unpaid', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    await db.collection('ad_campaigns').insertOne(campaign);
+    const { _id, ...publicCampaign } = campaign;
+    return json({ campaign: publicCampaign }, 201);
+  }
+
+  if (path[0] === 'ads' && path[1] === 'campaigns' && path[2] && path[3] === 'payment' && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const campaign = await db.collection('ad_campaigns').findOne({ id: path[2], ownerUserId: user.id });
+    if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+    if (campaign.status !== 'draft' || campaign.paymentStatus === 'verified') return json({ error: 'La campaña ya no admite este pago.' }, 409);
+    const body = await request.json(), methodName = String(body.method || '').toLowerCase(), reference = String(body.reference || '').trim().slice(0, 200);
+    if (!['transfermovil', 'usdc'].includes(methodName) || !reference) return json({ error: 'Selecciona Transfermóvil o USDC e introduce la referencia o hash.' }, 400);
+    if ((campaign.currency === 'CUP' && methodName !== 'transfermovil') || (campaign.currency === 'USDC' && methodName !== 'usdc')) return json({ error: 'El método de pago debe corresponder a la moneda de la campaña.' }, 400);
+    const existingPayment = await db.collection('monetization_payments').findOne({ campaignId: campaign.id, status: 'pending_review' });
+    if (existingPayment) return json({ error: 'Ya existe un pago pendiente de revisión para esta campaña.' }, 409);
+    const payment = { id: uuidv4(), campaignId: campaign.id, advertiserId: campaign.advertiserId, ownerUserId: user.id, amount: campaign.budget, currency: campaign.currency, method: methodName, reference, status: 'pending_review', createdAt: new Date().toISOString() };
+    await db.collection('monetization_payments').insertOne(payment);
+    await db.collection('ad_campaigns').updateOne({ id: campaign.id, ownerUserId: user.id, status: 'draft' }, { $set: { paymentStatus: 'pending_review', updatedAt: new Date().toISOString() } });
+    const { _id, ...publicPayment } = payment;
+    return json({ payment: publicPayment, message: 'Comprobante recibido; pendiente de verificación administrativa.' }, 201);
+  }
+
+  if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'payments' && path[3] && method === 'PUT') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+    const body = await request.json();
+    if (!['verified', 'rejected'].includes(body.status)) return json({ error: 'Estado de pago inválido.' }, 400);
+    const payment = await db.collection('monetization_payments').findOne({ id: path[3] });
+    if (!payment) return json({ error: 'Pago no encontrado.' }, 404);
+    if (payment.status !== 'pending_review') return json({ error: 'El pago ya fue revisado.' }, 409);
+    const now = new Date().toISOString();
+    const updated = await db.collection('monetization_payments').updateOne({ id: payment.id, status: 'pending_review' }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500) } });
+    if (!updated.modifiedCount) return json({ error: 'El pago fue actualizado por otra operación.' }, 409);
+    await db.collection('ad_campaigns').updateOne({ id: payment.campaignId }, { $set: { paymentStatus: body.status, updatedAt: now } });
+    return json({ ok: true, status: body.status });
+  }
+
+  if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'campaigns' && path[3] && method === 'PUT') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+    const body = await request.json();
+    if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña inválido.' }, 400);
+    const campaign = await db.collection('ad_campaigns').findOne({ id: path[3] });
+    if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+    if (body.status === 'active' && campaign.paymentStatus !== 'verified') return json({ error: 'No se puede activar una campaña sin pago verificado.' }, 409);
+    const now = new Date().toISOString();
+    await db.collection('ad_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, updatedAt: now, adminNote: String(body.note || '').slice(0, 500) } });
+    return json({ ok: true, status: body.status });
+  }
+
+  if (path[0] === 'affiliates' && path[1] === 'register' && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const existing = await db.collection('affiliate_profiles').findOne({ userId: user.id });
+    const profile = { id: existing?.id || uuidv4(), userId: user.id, status: existing?.status || 'active', attributionDays: 30, createdAt: existing?.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() };
+    await db.collection('affiliate_profiles').updateOne({ userId: user.id }, { $set: profile }, { upsert: true });
+    return json({ affiliate: profile });
+  }
+
+  if (path[0] === 'affiliates' && path[1] === 'dashboard' && method === 'GET') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const profile = await db.collection('affiliate_profiles').findOne({ userId: user.id }, { projection: { _id: 0 } });
+    if (!profile) return json({ affiliate: null, links: [], commissions: [], payouts: [] });
+    const [links, commissions, payouts] = await Promise.all([
+      db.collection('affiliate_links').find({ userId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray(),
+      db.collection('affiliate_commissions').find({ userId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray(),
+      db.collection('affiliate_payouts').find({ userId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray(),
+    ]);
+    const availableBalances = calculateAffiliateBalances(commissions, payouts);
+    return json({ affiliate: profile, links, commissions, payouts, availableBalances });
+  }
+
+  if (path[0] === 'affiliates' && path[1] === 'links' && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const profile = await db.collection('affiliate_profiles').findOne({ userId: user.id, status: 'active' });
+    if (!profile) return json({ error: 'Activa primero tu perfil de afiliado.' }, 403);
+    const body = await request.json();
+    const destinationType = ['product', 'business', 'campaign'].includes(body.destinationType) ? body.destinationType : 'marketplace';
+    const destinationId = String(body.destinationId || '').trim().slice(0, 120);
+    if (destinationType !== 'marketplace' && !destinationId) return json({ error: 'Falta el destino del enlace.' }, 400);
+    if (destinationType === 'product' && !await db.collection('products').findOne({ id: destinationId, available: true })) return json({ error: 'Producto no disponible.' }, 404);
+    if (destinationType === 'business' && !await db.collection('businesses').findOne({ id: destinationId })) return json({ error: 'Negocio no encontrado.' }, 404);
+    const code = randomBytes(6).toString('hex').toUpperCase();
+    const link = { id: uuidv4(), code, userId: user.id, destinationType, destinationId, clicks: 0, createdAt: new Date().toISOString() };
+    await db.collection('affiliate_links').insertOne(link);
+    return json({ link: { ...link, url: BASE_URL + '/?ref=' + code } }, 201);
+  }
+
+  if (path[0] === 'affiliates' && path[1] === 'track' && path[2] && method === 'POST') {
+    const link = await db.collection('affiliate_links').findOne({ code: String(path[2]).toUpperCase() });
+    if (!link) return json({ error: 'Enlace no válido.' }, 404);
+    const eventId = String(request.headers.get('x-event-id') || uuidv4()).slice(0, 100);
+    const tracked = await db.collection('affiliate_clicks').updateOne({ eventId }, { $setOnInsert: { id: uuidv4(), eventId, linkId: link.id, code: link.code, userId: link.userId, createdAt: new Date().toISOString() } }, { upsert: true });
+    if (tracked.upsertedCount) await db.collection('affiliate_links').updateOne({ id: link.id }, { $inc: { clicks: 1 } });
+    return json({ ok: true, destinationType: link.destinationType, destinationId: link.destinationId });
+  }
+
+  if (path[0] === 'affiliates' && path[1] === 'payouts' && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    if (process.env.ENABLE_AFFILIATE_PAYOUTS !== 'true') return json({ error: 'Los retiros de afiliados aún no están habilitados en producción.' }, 503);
+    const body = await request.json(), amount = Number(body.amount), currency = String(body.currency || '').toUpperCase();
+    if (!isValidMoneyAmount(amount, currency)) return json({ error: 'Importe inválido: CUP admite hasta 2 decimales y USDC hasta 6.' }, 400);
+    if (!String(body.method || '').trim() || !String(body.destination || '').trim()) return json({ error: 'Indica el método y destino del retiro.' }, 400);
+    // Serialize payout reservations per affiliate and currency. This prevents
+    // concurrent requests from reserving the same approved commission balance.
+    const lockId = `affiliate-payout:${user.id}:${currency}`;
+    const lockToken = uuidv4();
+    const now = new Date();
+    let lock;
+    try {
+      lock = await db.collection('monetization_locks').findOneAndUpdate(
+        { _id: lockId, $or: [{ lockUntil: { $lte: now } }, { lockUntil: { $exists: false } }] },
+        { $set: { token: lockToken, lockUntil: new Date(now.getTime() + 300000), updatedAt: now } },
+        { upsert: true, returnDocument: 'after' }
+      );
+    } catch (lockError) {
+      if (lockError?.code === 11000) return json({ error: 'Ya hay una solicitud de retiro en proceso. Inténtalo de nuevo en unos segundos.' }, 409);
+      throw lockError;
+    }
+    if (!lock || lock.token !== lockToken) return json({ error: 'No se pudo reservar el saldo para el retiro. Inténtalo de nuevo.' }, 409);
+    try {
+      const [commissions, payouts] = await Promise.all([
+        db.collection('affiliate_commissions').find({ userId: user.id, status: 'approved', currency }).toArray(),
+        db.collection('affiliate_payouts').find({ userId: user.id, currency, status: { $in: ['pending_review', 'approved', 'paid'] } }).toArray(),
+      ]);
+      const approvedTotal = commissions.reduce((n, item) => n + Number(item.amount || 0), 0);
+      const reservedTotal = payouts.reduce((n, item) => n + Number(item.amount || 0), 0);
+      const available = approvedTotal - reservedTotal;
+      if (amount > available + 0.000001) return json({ error: 'El importe supera el saldo disponible.' }, 409);
+      const payout = { id: uuidv4(), userId: user.id, amount, currency, method: String(body.method).trim().slice(0, 40), destination: String(body.destination).trim().slice(0, 200), status: 'pending_review', createdAt: new Date().toISOString() };
+      await db.collection('affiliate_payouts').insertOne(payout);
+      return json({ payout }, 201);
+    } finally {
+      await db.collection('monetization_locks').updateOne({ _id: lockId, token: lockToken }, { $set: { lockUntil: new Date(0) }, $unset: { token: '' } });
+    }
+  }
+
+  if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'payouts' && path[3] && method === 'PUT') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+    const body = await request.json();
+    if (!['approved', 'rejected', 'paid'].includes(body.status)) return json({ error: 'Estado de retiro inválido.' }, 400);
+    const payout = await db.collection('affiliate_payouts').findOne({ id: path[3] });
+    if (!payout) return json({ error: 'Retiro no encontrado.' }, 404);
+    if (payout.status !== 'pending_review' && !(payout.status === 'approved' && body.status === 'paid')) return json({ error: 'Transición de estado no permitida.' }, 409);
+    const updated = await db.collection('affiliate_payouts').updateOne({ id: payout.id, status: payout.status }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500) } });
+    if (!updated.modifiedCount) return json({ error: 'El retiro fue actualizado por otra operación.' }, 409);
+    return json({ ok: true, status: body.status });
+  }
+
+
+  if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'review' && method === 'GET') {
+    const { error } = await requireAdmin(request);
+    if (error) return error;
+    const [advertisers, payments, campaigns, payouts] = await Promise.all([
+      db.collection('advertisers').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+      db.collection('monetization_payments').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+      db.collection('ad_campaigns').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+      db.collection('affiliate_payouts').find({ status: 'pending_review' }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).limit(100).toArray(),
+    ]);
+    return json({ advertisers, payments, campaigns, payouts });
+  }
+
+  if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'advertisers' && path[3] && method === 'PUT') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+    const body = await request.json();
+    if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de anunciante inválido.' }, 400);
+    const updated = await db.collection('advertisers').updateOne(
+      { id: path[3], status: 'pending_review' },
+      { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500), updatedAt: new Date().toISOString() } }
+    );
+    if (!updated.modifiedCount) return json({ error: 'Anunciante no encontrado o ya revisado.' }, 409);
+    return json({ ok: true, status: body.status });
+  }
+
+  if (path[0] === 'brand-campaigns' && !path[1] && method === 'GET') {
+    const campaigns = await db.collection('brand_campaigns').find({ status: 'active' }, { projection: { _id: 0, advertiserId: 0, ownerUserId: 0, adminNote: 0 } }).sort({ createdAt: -1 }).limit(50).toArray();
+    return json({ campaigns });
+  }
+
+  if (path[0] === 'brand-campaigns' && path[1] && path[2] === 'payment' && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const campaign = await db.collection('brand_campaigns').findOne({ id: path[1], ownerUserId: user.id });
+    if (!campaign) return json({ error: 'Campaña de marca no encontrada.' }, 404);
+    if (campaign.status !== 'draft' || campaign.paymentStatus === 'verified') return json({ error: 'La campaña ya no admite este pago.' }, 409);
+    const body = await request.json(), methodName = String(body.method || '').toLowerCase(), reference = String(body.reference || '').trim().slice(0, 200);
+    if (!['transfermovil', 'usdc'].includes(methodName) || !reference) return json({ error: 'Selecciona Transfermóvil o USDC e introduce la referencia o hash.' }, 400);
+    if ((campaign.currency === 'CUP' && methodName !== 'transfermovil') || (campaign.currency === 'USDC' && methodName !== 'usdc')) return json({ error: 'El método de pago debe corresponder a la moneda de la campaña.' }, 400);
+    const pending = await db.collection('monetization_payments').findOne({ campaignId: campaign.id, status: 'pending_review' });
+    if (pending) return json({ error: 'Ya existe un pago pendiente de revisión.' }, 409);
+    const payment = { id: uuidv4(), campaignId: campaign.id, campaignType: 'brand', advertiserId: campaign.advertiserId, ownerUserId: user.id, amount: campaign.budget, currency: campaign.currency, method: methodName, reference, status: 'pending_review', createdAt: new Date().toISOString() };
+    await db.collection('monetization_payments').insertOne(payment);
+    await db.collection('brand_campaigns').updateOne({ id: campaign.id, ownerUserId: user.id, status: 'draft' }, { $set: { paymentStatus: 'pending_review', updatedAt: new Date().toISOString() } });
+    const { _id, ...publicPayment } = payment;
+    return json({ payment: publicPayment }, 201);
+  }
+
+  if (path[0] === 'brand-campaigns' && path[1] === 'mine' && method === 'GET') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const campaigns = await db.collection('brand_campaigns').find({ ownerUserId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray();
+    return json({ campaigns });
+  }
+
+  if (path[0] === 'brand-campaigns' && !path[1] && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    const advertiser = await db.collection('advertisers').findOne({ ownerUserId: user.id, status: 'approved' });
+    if (!advertiser) return json({ error: 'Se requiere un perfil de anunciante aprobado.' }, 403);
+    const body = await request.json();
+    const title = String(body.title || '').trim().slice(0, 140);
+    const description = String(body.description || '').trim().slice(0, 2000);
+    const objective = ['awareness', 'traffic', 'sales', 'engagement'].includes(body.objective) ? body.objective : null;
+    const currency = String(body.currency || '').toUpperCase();
+    const budget = Number(body.budget);
+    const startsAt = Date.parse(body.startsAt), endsAt = Date.parse(body.endsAt);
+    if (!title || !description || !objective || !['CUP', 'USDC'].includes(currency) || !Number.isFinite(budget) || budget <= 0 || !Number.isFinite(startsAt) || !Number.isFinite(endsAt) || endsAt <= startsAt) {
+      return json({ error: 'Completa título, descripción, objetivo, presupuesto, moneda y fechas válidas.' }, 400);
+    }
+    const campaign = { id: uuidv4(), advertiserId: advertiser.id, ownerUserId: user.id, title, description, objective, currency, budget, startsAt: new Date(startsAt).toISOString(), endsAt: new Date(endsAt).toISOString(), status: 'draft', paymentStatus: 'unpaid', participants: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    await db.collection('brand_campaigns').insertOne(campaign);
+    const { _id, ...publicCampaign } = campaign;
+    return json({ campaign: publicCampaign }, 201);
+  }
+
+  if (path[0] === 'admin' && path[1] === 'monetization' && path[2] === 'brand-campaigns' && path[3] && method === 'PUT') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+    const body = await request.json();
+    if (!['active', 'rejected', 'paused'].includes(body.status)) return json({ error: 'Estado de campaña de marca inválido.' }, 400);
+    const campaign = await db.collection('brand_campaigns').findOne({ id: path[3] });
+    if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
+    if (body.status === 'active' && campaign.paymentStatus !== 'verified') return json({ error: 'No se puede activar una campaña de marca sin pago verificado.' }, 409);
+    const now = new Date().toISOString();
+    await db.collection('brand_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500), updatedAt: now } });
+    return json({ ok: true, status: body.status });
+  }
+
+  if (path[0] === 'brand-campaigns' && path[1] && path[2] === 'join' && method === 'POST') {
+    const { user, error } = await requireUser(request);
+    if (error) return error;
+    if (user.accountType !== 'seller' || !user.businessId) return json({ error: 'Solo vendedores con negocio asociado pueden participar.' }, 403);
+    const campaign = await db.collection('brand_campaigns').findOne({ id: path[1], status: 'active' });
+    if (!campaign || Date.parse(campaign.endsAt) <= Date.now()) return json({ error: 'Campaña no disponible.' }, 404);
+    const business = await db.collection('businesses').findOne({ id: user.businessId, userId: user.id });
+    if (!business) return json({ error: 'Negocio no válido.' }, 403);
+    await db.collection('brand_campaigns').updateOne(
+      { id: campaign.id, status: 'active', 'participants.businessId': { $ne: business.id } },
+      { $push: { participants: { businessId: business.id, businessName: business.name, userId: user.id, joinedAt: new Date().toISOString(), status: 'pending_review' } } }
+    );
+    return json({ ok: true, message: 'Solicitud de participación enviada.' });
   }
 
   return json({ error: 'Ruta no encontrada' }, 404);

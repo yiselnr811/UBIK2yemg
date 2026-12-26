@@ -1249,6 +1249,20 @@ const App = () => {
     if (typeof window === 'undefined') return;
     const t = localStorage.getItem('ubik2_token');
     if (t) setToken(t);
+    const queryRef = new URLSearchParams(window.location.search).get('ref');
+    const savedRefAt = Number(localStorage.getItem('ubik2_affiliate_at') || 0);
+    let affiliateCode = localStorage.getItem('ubik2_affiliate_code') || '';
+    if (queryRef && /^[A-F0-9]{12}$/i.test(queryRef)) {
+      affiliateCode = queryRef.toUpperCase();
+      localStorage.setItem('ubik2_affiliate_code', affiliateCode);
+      localStorage.setItem('ubik2_affiliate_at', String(Date.now()));
+      const eventId = window.crypto?.randomUUID?.() || (Date.now() + '-' + Math.random().toString(16).slice(2));
+      fetch('/api/affiliates/track/' + affiliateCode, { method: 'POST', headers: { 'X-Event-Id': eventId } }).catch(() => {});
+    } else if (affiliateCode && (!savedRefAt || Date.now() - savedRefAt > 30 * 86400000)) {
+      localStorage.removeItem('ubik2_affiliate_code');
+      localStorage.removeItem('ubik2_affiliate_at');
+      affiliateCode = '';
+    }
     const sLang = localStorage.getItem('ubik2_lang');
     if (sLang && TRANSLATIONS[sLang]) setLang(sLang);
     const sDark = localStorage.getItem('ubik2_dark') === '1';
@@ -2132,6 +2146,7 @@ const App = () => {
             : checkoutPaymentMethod === 'cash'
               ? 'Pago en efectivo al recibir o recoger el pedido.'
               : 'Pago pendiente de revisión manual: ' + checkoutPaymentMethod,
+          ...(localStorage.getItem('ubik2_affiliate_code') && Date.now() - Number(localStorage.getItem('ubik2_affiliate_at') || 0) <= 30 * 86400000 ? { affiliateCode: localStorage.getItem('ubik2_affiliate_code') } : {}),
           paymentMethod: checkoutPaymentMethod,
           ...(checkoutPaymentMethod === 'crypto' ? {
             cryptoCurrency: selectedNetwork.currency,

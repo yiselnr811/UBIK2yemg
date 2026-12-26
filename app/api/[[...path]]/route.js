@@ -9223,7 +9223,7 @@ function sanitizeBuyerOrder(order) {
       if (lockError?.code === 11000) return json({ error: 'Ya hay una solicitud de retiro en proceso. Inténtalo de nuevo en unos segundos.' }, 409);
       throw lockError;
     }
-    if (!lock?.value || lock.value.token !== lockToken) return json({ error: 'No se pudo reservar el saldo para el retiro. Inténtalo de nuevo.' }, 409);
+    if (!lock || lock.token !== lockToken) return json({ error: 'No se pudo reservar el saldo para el retiro. Inténtalo de nuevo.' }, 409);
     try {
       const [commissions, payouts] = await Promise.all([
         db.collection('affiliate_commissions').find({ userId: user.id, status: 'approved', currency }).toArray(),

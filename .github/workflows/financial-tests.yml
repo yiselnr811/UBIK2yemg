@@ -1,6 +1,6 @@
 name: Affiliate financial tests
 
-on:
+"on":
   push:
     branches:
       - feature/monetizacion-integral
@@ -14,10 +14,13 @@ on:
       - 'lib/affiliate-balance.test.mjs'
       - 'package.json'
       - '.github/workflows/financial-tests.yml'
+  workflow_dispatch:
 
 jobs:
   affiliate-financial-tests:
+    name: Run affiliate financial unit tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4

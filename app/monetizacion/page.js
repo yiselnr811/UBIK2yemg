@@ -21,6 +21,7 @@ export default function MonetizacionPage() {
   const [availableBalances, setAvailableBalances] = useState({ CUP: 0, USDC: 0 });
   const [affiliateRates, setAffiliateRates] = useState({ marketplaceBps: 200, advertisingBps: 1000, brandCampaignBps: 1000, attributionDays: 30 });
   const [affiliateRateForm, setAffiliateRateForm] = useState({ marketplaceBps: '200', advertisingBps: '1000', brandCampaignBps: '1000' });
+  const [monetizationFeatures, setMonetizationFeatures] = useState({ affiliatesEnabled: true, advertisingEnabled: true, brandCampaignsEnabled: true });
   const [advertiserForm, setAdvertiserForm] = useState({ name: '', kind: 'external_brand', contactEmail: '', website: '' });
   const [campaignForm, setCampaignForm] = useState({ name: '', format: 'banner', currency: 'CUP', budget: '', headline: '', description: '', imageUrl: '', targetUrl: '', startAt: '', endAt: '' });
   const [payoutForm, setPayoutForm] = useState({ amount: '', currency: 'CUP', method: 'transfermovil', destination: '' });
@@ -68,6 +69,7 @@ export default function MonetizacionPage() {
         setAdminReview(await api('admin/monetization/review'));
         const settings = await api('admin/monetization/settings');
         if (settings.rates) { setAffiliateRates(settings.rates); setAffiliateRateForm({ marketplaceBps: String(settings.rates.marketplaceBps), advertisingBps: String(settings.rates.advertisingBps), brandCampaignBps: String(settings.rates.brandCampaignBps) }); }
+        if (settings.features) setMonetizationFeatures({ affiliatesEnabled: true, advertisingEnabled: true, brandCampaignsEnabled: true, ...settings.features });
       } catch { setAdminReview(null); }
     } catch (error) {
       setMessage(error.message);
@@ -121,6 +123,19 @@ export default function MonetizacionPage() {
       setAffiliateRateForm({ marketplaceBps: String(result.rates.marketplaceBps), advertisingBps: String(result.rates.advertisingBps), brandCampaignBps: String(result.rates.brandCampaignBps) });
       setMessage('Porcentajes guardados correctamente.');
     } catch (error) { setMessage(error.message); }
+  }
+
+  async function saveMonetizationFeatures(nextFeatures) {
+    setMonetizationFeatures(nextFeatures);
+    setMessage('Guardando controles de monetización…');
+    try {
+      const result = await api('admin/monetization/settings', { method: 'PUT', body: { features: nextFeatures } });
+      setMonetizationFeatures({ affiliatesEnabled: true, advertisingEnabled: true, brandCampaignsEnabled: true, ...(result.features || nextFeatures) });
+      setMessage('Controles de monetización actualizados.');
+    } catch (error) {
+      setMessage(error.message);
+      await refresh();
+    }
   }
 
   async function reviewAdmin(path, status) {
@@ -261,6 +276,18 @@ export default function MonetizacionPage() {
       </>}
     </section>
     {adminReview && <section className={cardClass}>
+      <h2 className="mb-3 text-lg font-semibold">Administración · Controles de monetización</h2>
+      <p className="mb-3 text-xs text-slate-500">Desactivar una modalidad bloquea nuevas altas, campañas o atribuciones de comisiones. No elimina los registros ni modifica saldos ya generados.</p>
+      <div className="mb-5 grid gap-3 sm:grid-cols-3">
+        {[
+          ['affiliatesEnabled', 'Programa de afiliados'],
+          ['advertisingEnabled', 'Publicidad contratada'],
+          ['brandCampaignsEnabled', 'Campañas de marcas'],
+        ].map(([key, label]) => <label key={key} className="flex items-center gap-3 rounded-xl border p-3 text-sm dark:border-slate-700">
+          <input type="checkbox" className="h-5 w-5" checked={!!monetizationFeatures[key]} onChange={(e) => saveMonetizationFeatures({ ...monetizationFeatures, [key]: e.target.checked })}/>
+          <span>{label}<strong className="ml-2">{monetizationFeatures[key] ? 'Activa' : 'Desactivada'}</strong></span>
+        </label>)}
+      </div>
       <h2 className="mb-3 text-lg font-semibold">Administración · Porcentajes de afiliación</h2>
       <form onSubmit={saveAffiliateRates} className="mb-5 grid gap-3 sm:grid-cols-3">
         <label className="text-xs text-slate-500">Marketplace (%)<input className={inputClass} type="number" min="0" max="30" step="0.01" required value={(Number(affiliateRateForm.marketplaceBps) / 100).toString()} onChange={e=>setAffiliateRateForm({...affiliateRateForm,marketplaceBps:String(Number(e.target.value)*100)})}/></label>

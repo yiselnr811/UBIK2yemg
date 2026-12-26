@@ -357,7 +357,7 @@ const createOrderSchema = z.object({
 });
 
 const updateOrderStatusSchema = z.object({
-  status: z.enum(['processing', 'shipped', 'delivered']),
+  status: z.enum(['processing', 'shipped', 'delivered', 'cancelled']),
   trackingNumber: z.string().max(100).optional(),
   trackingCarrier: z.string().max(50).optional(),
   adminNotes: z.string().max(1000).optional(),
@@ -1525,7 +1525,14 @@ async function route(request, method, path) {
     catch (error) { console.error('[Affiliate] Configuración inválida; usando valores predeterminados:', error?.message); return normalizeAffiliateRates(); }
   };
 
+  const DEFAULT_MONETIZATION_FEATURES = { affiliatesEnabled: true, advertisingEnabled: true, brandCampaignsEnabled: true };
+  const getMonetizationFeatures = async () => {
+    const saved = await db.collection('monetization_settings').findOne({ _id: 'affiliate_program' }, { projection: { features: 1 } });
+    return { ...DEFAULT_MONETIZATION_FEATURES, ...(saved?.features || {}) };
+  };
+
   const resolveAffiliateAttribution = async (code, excludedUserId) => {
+    if (!(await getMonetizationFeatures()).affiliatesEnabled) return null;
     const normalized = String(code || '').trim().toUpperCase();
     if (!/^[A-F0-9]{12}$/.test(normalized)) return null;
     const link = await db.collection('affiliate_links').findOne({ code: normalized, userId: { $ne: excludedUserId } });
@@ -1536,6 +1543,10 @@ async function route(request, method, path) {
   };
 
   const recordAffiliateCommission = async ({ sourceType, sourceId, order = null, campaign = null, payment = null }) => {
+    const features = await getMonetizationFeatures();
+    if (!features.affiliatesEnabled) return null;
+    if (sourceType === 'advertising' && !features.advertisingEnabled) return null;
+    if (['brand', 'brand_campaign'].includes(sourceType) && !features.brandCampaignsEnabled) return null;
     const attribution = order?.affiliateAttribution || campaign?.affiliateAttribution;
     if (!attribution?.affiliateUserId) return null;
     if (sourceType === 'marketplace') {
@@ -6647,10 +6658,16 @@ function sanitizeBuyerOrder(order) {
 
     const order = await db.collection('orders').findOne({ id: path[2] });
     if (!order) return json({ error: 'Pedido no encontrado' }, 404);
+    if (status === 'cancelled' && ['cancelled', 'delivered'].includes(order.shippingStatus || order.status)) {
+      return json({ error: 'No se puede cancelar un pedido que ya está cancelado o entregado.' }, 409);
+    }
 
     const effectivePaymentStatus = order.paymentStatus || (order.status === 'paid' ? 'paid' : null);
-    if (effectivePaymentStatus !== 'paid') {
+    if (status !== 'cancelled' && effectivePaymentStatus !== 'paid') {
       return json({ error: 'El pedido debe tener el pago confirmado antes de gestionar su preparación o entrega.' }, 409);
+    }
+    if (status === 'cancelled' && order.carrierService?.status === 'picked_up') {
+      return json({ error: 'El pedido ya fue recogido por el transportista. Gestiona primero la devolución del envío.' }, 409);
     }
 
     if (
@@ -6738,7 +6755,7 @@ function sanitizeBuyerOrder(order) {
           console.error('[Email] failed to send delivered:', e?.message || e)
         );
       }
-    } else if (status === 'cancelled' || status === 'payment_failed') {
+    } else if (status === 'payment_failed') {
       sendPaymentFailedEmail(updated.buyerEmail, '', updated, adminNotes).catch((e) => console.error('[Email] failed to send failed:', e?.message || e));
     }
 
@@ -7711,17 +7728,26 @@ function sanitizeBuyerOrder(order) {
     if (error) return error;
 
     if (path[2] === 'settings' && method === 'GET') {
-      return json({ rates: await getAffiliateRates() });
+      return json({ rates: await getAffiliateRates(), features: await getMonetizationFeatures() });
     }
 
     if (path[2] === 'settings' && method === 'PUT') {
       const body = await request.json();
-      let rates;
-      try { rates = normalizeAffiliateRates(body.rates || body); }
-      catch (error) { return json({ error: error.message || 'Tarifas inválidas.' }, 400); }
       const now = new Date().toISOString();
-      await db.collection('monetization_settings').updateOne({ _id: 'affiliate_program' }, { $set: { rates, updatedAt: now, updatedBy: user.id }, $setOnInsert: { createdAt: now } }, { upsert: true });
-      return json({ ok: true, rates });
+      const updateSet = { updatedAt: now, updatedBy: user.id };
+      if (body.rates || ['marketplaceBps', 'advertisingBps', 'brandCampaignBps'].some((key) => body[key] !== undefined)) {
+        try { updateSet.rates = normalizeAffiliateRates(body.rates || body); }
+        catch (error) { return json({ error: error.message || 'Tarifas inválidas.' }, 400); }
+      }
+      if (body.features !== undefined) {
+        if (!body.features || typeof body.features !== 'object' || Array.isArray(body.features)) return json({ error: 'Configuración de monetización inválida.' }, 400);
+        const allowed = Object.keys(DEFAULT_MONETIZATION_FEATURES);
+        if (Object.keys(body.features).some((key) => !allowed.includes(key)) || Object.values(body.features).some((value) => typeof value !== 'boolean')) return json({ error: 'Las opciones de monetización deben ser booleanas.' }, 400);
+        updateSet.features = { ...(await getMonetizationFeatures()), ...body.features };
+      }
+      if (Object.keys(updateSet).length <= 2) return json({ error: 'No hay cambios para guardar.' }, 400);
+      await db.collection('monetization_settings').updateOne({ _id: 'affiliate_program' }, { $set: updateSet, $setOnInsert: { createdAt: now } }, { upsert: true });
+      return json({ ok: true, rates: await getAffiliateRates(), features: await getMonetizationFeatures() });
     }
 
     if (path[2] === 'review' && method === 'GET') {
@@ -9176,6 +9202,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'advertisers' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).advertisingEnabled) return json({ error: 'El registro de anunciantes está temporalmente desactivado.' }, 403);
     const body = await request.json();
     const name = String(body.name || '').trim().slice(0, 120);
     const kind = body.kind === 'external_brand' ? 'external_brand' : 'marketplace_business';
@@ -9197,6 +9224,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'ads' && path[1] === 'campaigns' && !path[2] && method === 'GET') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).advertisingEnabled && user.role !== 'admin') return json({ campaigns: [], disabled: true });
     const campaigns = await db.collection('ad_campaigns').find(user.role === 'admin' ? {} : { ownerUserId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray();
     return json({ campaigns });
   }
@@ -9204,6 +9232,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'ads' && path[1] === 'campaigns' && !path[2] && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).advertisingEnabled) return json({ error: 'La contratación de publicidad está temporalmente desactivada.' }, 403);
     const advertiser = await db.collection('advertisers').findOne({ ownerUserId: user.id, status: 'approved' });
     if (!advertiser) return json({ error: 'Registra un anunciante y espera su aprobación antes de crear campañas.' }, 403);
     const body = await request.json();
@@ -9232,6 +9261,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'ads' && path[1] === 'campaigns' && path[2] && path[3] === 'payment' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).advertisingEnabled) return json({ error: 'La contratación de publicidad está temporalmente desactivada.' }, 403);
     const campaign = await db.collection('ad_campaigns').findOne({ id: path[2], ownerUserId: user.id });
     if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
     if (campaign.status !== 'draft' || campaign.paymentStatus === 'verified') return json({ error: 'La campaña ya no admite este pago.' }, 409);
@@ -9278,6 +9308,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'affiliates' && path[1] === 'register' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).affiliatesEnabled) return json({ error: 'El programa de afiliados está temporalmente desactivado.' }, 403);
     const existing = await db.collection('affiliate_profiles').findOne({ userId: user.id });
     const profile = { id: existing?.id || uuidv4(), userId: user.id, status: existing?.status || 'active', attributionDays: 30, createdAt: existing?.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() };
     await db.collection('affiliate_profiles').updateOne({ userId: user.id }, { $set: profile }, { upsert: true });
@@ -9302,6 +9333,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'affiliates' && path[1] === 'links' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).affiliatesEnabled) return json({ error: 'El programa de afiliados está temporalmente desactivado.' }, 403);
     const profile = await db.collection('affiliate_profiles').findOne({ userId: user.id, status: 'active' });
     if (!profile) return json({ error: 'Activa primero tu perfil de afiliado.' }, 403);
     const body = await request.json();
@@ -9328,6 +9360,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'affiliates' && path[1] === 'payouts' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).affiliatesEnabled) return json({ error: 'Las nuevas solicitudes de afiliados están desactivadas temporalmente.' }, 403);
     if (process.env.ENABLE_AFFILIATE_PAYOUTS !== 'true') return json({ error: 'Los retiros de afiliados aún no están habilitados en producción.' }, 503);
     const body = await request.json(), amount = Number(body.amount), currency = String(body.currency || '').toUpperCase();
     if (!isValidMoneyAmount(amount, currency)) return json({ error: 'Importe inválido: CUP admite hasta 2 decimales y USDC hasta 6.' }, 400);
@@ -9406,6 +9439,7 @@ function sanitizeBuyerOrder(order) {
   }
 
   if (path[0] === 'brand-campaigns' && !path[1] && method === 'GET') {
+    if (!(await getMonetizationFeatures()).brandCampaignsEnabled) return json({ campaigns: [], disabled: true });
     const campaigns = await db.collection('brand_campaigns').find({ status: 'active' }, { projection: { _id: 0, advertiserId: 0, ownerUserId: 0, adminNote: 0, affiliateAttribution: 0 } }).sort({ createdAt: -1 }).limit(50).toArray();
     return json({ campaigns });
   }
@@ -9413,6 +9447,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'brand-campaigns' && path[1] && path[2] === 'payment' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).brandCampaignsEnabled) return json({ error: 'Las campañas de marcas están temporalmente desactivadas.' }, 403);
     const campaign = await db.collection('brand_campaigns').findOne({ id: path[1], ownerUserId: user.id });
     if (!campaign) return json({ error: 'Campaña de marca no encontrada.' }, 404);
     if (campaign.status !== 'draft' || campaign.paymentStatus === 'verified') return json({ error: 'La campaña ya no admite este pago.' }, 409);
@@ -9438,6 +9473,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'brand-campaigns' && !path[1] && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).brandCampaignsEnabled) return json({ error: 'Las campañas de marcas están temporalmente desactivadas.' }, 403);
     const advertiser = await db.collection('advertisers').findOne({ ownerUserId: user.id, status: 'approved' });
     if (!advertiser) return json({ error: 'Se requiere un perfil de anunciante aprobado.' }, 403);
     const body = await request.json();
@@ -9474,6 +9510,7 @@ function sanitizeBuyerOrder(order) {
   if (path[0] === 'brand-campaigns' && path[1] && path[2] === 'join' && method === 'POST') {
     const { user, error } = await requireUser(request);
     if (error) return error;
+    if (!(await getMonetizationFeatures()).brandCampaignsEnabled) return json({ error: 'Las campañas de marcas están temporalmente desactivadas.' }, 403);
     if (user.accountType !== 'seller' || !user.businessId) return json({ error: 'Solo vendedores con negocio asociado pueden participar.' }, 403);
     const campaign = await db.collection('brand_campaigns').findOne({ id: path[1], status: 'active' });
     if (!campaign || Date.parse(campaign.endsAt) <= Date.now()) return json({ error: 'Campaña no disponible.' }, 404);

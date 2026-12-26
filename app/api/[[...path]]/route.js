@@ -14,6 +14,7 @@ import { parseUnits, formatUnits, isAddress } from 'viem';
 import { verifyCryptoInvoice, verifyPendingInvoices, isValidTronAddress } from '@/lib/crypto-verify';
 import { isValidCubanLocation } from '@/lib/cuba-locations';
 import { checkPrivyConnection } from '@/lib/privy-server';
+import { calculateAffiliateBalances, isValidMoneyAmount, roundMoney } from '@/lib/affiliate-balance.mjs';
 
 // Defensive: an undefined MONGO_URL makes the Mongo driver throw the cryptic
 // "Cannot read properties of undefined (reading 'startsWith')". Fallback + warn.
@@ -7723,9 +7724,10 @@ function sanitizeBuyerOrder(order) {
       const existing = await db.collection('affiliate_commissions').findOne({ orderId: order.id });
       if (existing) return json({ error: 'Este pedido ya tiene una comisión registrada.' }, 409);
       const gross = Number(order.total || 0);
-      const amount = Number((gross * commissionRateBps / 10000).toFixed(6));
+      const currency = order.currency || 'CUP';
+      const amount = roundMoney(gross * commissionRateBps / 10000, currency);
       if (!Number.isFinite(amount) || amount <= 0) return json({ error: 'No se pudo calcular la comisión.' }, 400);
-      const commission = { id: uuidv4(), orderId: order.id, userId: order.affiliateAttribution.affiliateUserId, affiliateLinkId: order.affiliateAttribution.affiliateLinkId, amount, currency: order.currency || 'CUP', grossAmount: gross, commissionRateBps, status: 'pending', createdAt: new Date().toISOString(), createdBy: user.id };
+      const commission = { id: uuidv4(), orderId: order.id, userId: order.affiliateAttribution.affiliateUserId, affiliateLinkId: order.affiliateAttribution.affiliateLinkId, amount, currency, grossAmount: gross, commissionRateBps, status: 'pending', createdAt: new Date().toISOString(), createdBy: user.id };
       await db.collection('affiliate_commissions').insertOne(commission);
       return json({ commission: { ...commission, _id: undefined } }, 201);
     }
@@ -9170,9 +9172,8 @@ function sanitizeBuyerOrder(order) {
       db.collection('affiliate_commissions').find({ userId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray(),
       db.collection('affiliate_payouts').find({ userId: user.id }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray(),
     ]);
-    const approved = commissions.filter((x) => x.status === 'approved').reduce((n, x) => n + Number(x.amount || 0), 0);
-    const reserved = payouts.filter((x) => ['pending_review', 'approved', 'paid'].includes(x.status)).reduce((n, x) => n + Number(x.amount || 0), 0);
-    return json({ affiliate: profile, links, commissions, payouts, availableBalance: Math.max(0, approved - reserved) });
+    const availableBalances = calculateAffiliateBalances(commissions, payouts);
+    return json({ affiliate: profile, links, commissions, payouts, availableBalances });
   }
 
   if (path[0] === 'affiliates' && path[1] === 'links' && method === 'POST') {
@@ -9205,7 +9206,7 @@ function sanitizeBuyerOrder(order) {
     const { user, error } = await requireUser(request);
     if (error) return error;
     const body = await request.json(), amount = Number(body.amount), currency = String(body.currency || '').toUpperCase();
-    if (!Number.isFinite(amount) || amount <= 0 || !['CUP', 'USDC'].includes(currency)) return json({ error: 'Importe o moneda inválidos.' }, 400);
+    if (!isValidMoneyAmount(amount, currency)) return json({ error: 'Importe inválido: CUP admite hasta 2 decimales y USDC hasta 6.' }, 400);
     if (!String(body.method || '').trim() || !String(body.destination || '').trim()) return json({ error: 'Indica el método y destino del retiro.' }, 400);
     // Serialize payout reservations per affiliate and currency. This prevents
     // concurrent requests from reserving the same approved commission balance.

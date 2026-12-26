@@ -1183,6 +1183,7 @@ const App = () => {
   const getOrderStatusLabel = (status) => {
     const labels = {
       es: {
+        cancelled: 'Cancelado',
         pending_payment: 'Pago pendiente',
         paid: 'Pagado',
         auto_approved: 'Pago aprobado',
@@ -2351,7 +2352,7 @@ const App = () => {
   };
 
   const adminUpdateOrder = async (order) => {
-    const allowed = ['processing', 'shipped', 'delivered'];
+    const allowed = ['processing', 'shipped', 'delivered', 'cancelled'];
     const currentShippingStatus = allowed.includes(order.shippingStatus)
       ? order.shippingStatus
       : 'processing';
@@ -2365,11 +2366,13 @@ const App = () => {
       return;
     }
 
-    const trackingNumber = prompt(t.trackingNumber + ':', order.trackingNumber || '');
+    const isCancellation = status.trim() === 'cancelled';
+    if (isCancellation && !window.confirm('¿Cancelar este pedido? El cliente verá el estado Cancelado. Si ya fue pagado, esta acción NO realiza un reembolso automático; debes gestionar el reembolso por separado.')) return;
+    const trackingNumber = isCancellation ? (order.trackingNumber || '') : prompt(t.trackingNumber + ':', order.trackingNumber || '');
     if (trackingNumber === null) return;
-    const trackingCarrier = prompt(t.carrierLabel + ':', order.trackingCarrier || '');
+    const trackingCarrier = isCancellation ? (order.trackingCarrier || '') : prompt(t.carrierLabel + ':', order.trackingCarrier || '');
     if (trackingCarrier === null) return;
-    const adminNotes = prompt('Notas administrativas:', order.adminNotes || '');
+    const adminNotes = prompt(isCancellation ? 'Motivo de cancelación (visible en historial administrativo):' : 'Notas administrativas:', order.adminNotes || '');
     if (adminNotes === null) return;
 
     try {

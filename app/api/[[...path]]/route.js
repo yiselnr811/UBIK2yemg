@@ -351,6 +351,7 @@ const createOrderSchema = z.object({
   shippingEmail: z.string().email().max(254).optional(),
   shippingNotes: z.string().max(1000).optional(),
   idempotencyKey: z.string().min(10).max(100).optional(), // for duplicate prevention
+  affiliateCode: z.string().regex(/^[A-F0-9]{12}$/).optional(),
 });
 
 const updateOrderStatusSchema = z.object({
@@ -4535,6 +4536,14 @@ return json({ payments: out });
       return json({ error: 'Datos inválidos', details: parsed.error.flatten().fieldErrors }, 400);
     }
     const { items, shippingName, shippingPhone, shippingAddress, shippingProvince, shippingMunicipality, shippingRecipientId, shippingEmail, shippingNotes, idempotencyKey } = parsed.data;
+    let affiliateAttribution = null;
+    if (parsed.data.affiliateCode) {
+      const affiliateLink = await db.collection('affiliate_links').findOne({ code: parsed.data.affiliateCode, userId: { $ne: user.id } });
+      if (!affiliateLink) return json({ error: 'El código de afiliado no es válido.' }, 400);
+      const affiliateProfile = await db.collection('affiliate_profiles').findOne({ userId: affiliateLink.userId, status: 'active' });
+      if (!affiliateProfile) return json({ error: 'El afiliado ya no está activo.' }, 400);
+      affiliateAttribution = { affiliateUserId: affiliateLink.userId, affiliateLinkId: affiliateLink.id, code: affiliateLink.code, attributedAt: new Date().toISOString() };
+    }
     const deliveryMethod = parsed.data.deliveryMethod || 'pickup';
 
     // Idempotency: if key provided and order exists, return existing
@@ -4806,6 +4815,7 @@ return json({ payments: out });
       ...(localPaymentAmountCUP !== null ? { localPaymentAmountCUP } : {}),
       paymentMethod,
       paymentDetails,
+      ...(affiliateAttribution ? { affiliateAttribution } : {}),
       deliveryMethod,
       shipping: {
         deliveryMethod,
@@ -7669,6 +7679,38 @@ function sanitizeBuyerOrder(order) {
       if (!campaign) return json({ error: 'Campaña no encontrada.' }, 404);
       const now = new Date().toISOString();
       await db.collection('brand_campaigns').updateOne({ id: campaign.id }, { $set: { status: body.status, reviewedBy: user.id, reviewedAt: now, adminNote: String(body.note || '').slice(0, 500), updatedAt: now } });
+      return json({ ok: true, status: body.status });
+    }
+
+
+    if (path[2] === 'orders' && path[3] && path[4] === 'commission' && method === 'POST') {
+      const body = await request.json();
+      const order = await db.collection('orders').findOne({ id: path[3] });
+      if (!order) return json({ error: 'Pedido no encontrado.' }, 404);
+      if (order.paymentStatus !== 'paid' || order.status === 'cancelled') return json({ error: 'Solo se pueden atribuir comisiones a pedidos pagados y no cancelados.' }, 409);
+      if (!order.affiliateAttribution?.affiliateUserId) return json({ error: 'El pedido no tiene atribución de afiliado.' }, 409);
+      const commissionRateBps = Number(body.commissionRateBps);
+      if (!Number.isInteger(commissionRateBps) || commissionRateBps < 1 || commissionRateBps > 3000) return json({ error: 'La comisión debe estar entre 1 y 3000 puntos básicos.' }, 400);
+      const existing = await db.collection('affiliate_commissions').findOne({ orderId: order.id });
+      if (existing) return json({ error: 'Este pedido ya tiene una comisión registrada.' }, 409);
+      const gross = Number(order.total || 0);
+      const amount = Number((gross * commissionRateBps / 10000).toFixed(6));
+      if (!Number.isFinite(amount) || amount <= 0) return json({ error: 'No se pudo calcular la comisión.' }, 400);
+      const commission = { id: uuidv4(), orderId: order.id, userId: order.affiliateAttribution.affiliateUserId, affiliateLinkId: order.affiliateAttribution.affiliateLinkId, amount, currency: order.currency || 'CUP', grossAmount: gross, commissionRateBps, status: 'pending', createdAt: new Date().toISOString(), createdBy: user.id };
+      await db.collection('affiliate_commissions').insertOne(commission);
+      return json({ commission: { ...commission, _id: undefined } }, 201);
+    }
+
+    if (path[2] === 'commissions' && path[3] && method === 'PUT') {
+      const body = await request.json();
+      if (!['approved', 'rejected'].includes(body.status)) return json({ error: 'Estado de comisión inválido.' }, 400);
+      const commission = await db.collection('affiliate_commissions').findOne({ id: path[3] });
+      if (!commission || commission.status !== 'pending') return json({ error: 'Comisión no encontrada o ya revisada.' }, 409);
+      const updated = await db.collection('affiliate_commissions').updateOne(
+        { id: commission.id, status: 'pending' },
+        { $set: { status: body.status, reviewedBy: user.id, reviewedAt: new Date().toISOString(), adminNote: String(body.note || '').slice(0, 500) } }
+      );
+      if (!updated.modifiedCount) return json({ error: 'La comisión fue actualizada por otra operación.' }, 409);
       return json({ ok: true, status: body.status });
     }
 

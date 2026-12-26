@@ -1145,6 +1145,23 @@ async function ensureIndexes(db) {
       // Payments
       db.collection('payments').createIndex({ userId: 1, createdAt: -1 }),
       db.collection('payments').createIndex({ status: 1, createdAt: -1 }),
+      // Monetization: deterministic IDs and lookup paths for moderation and dashboards.
+      db.collection('advertisers').createIndex({ ownerUserId: 1 }, { unique: true, name: 'advertiser_owner_unique' }),
+      db.collection('ad_campaigns').createIndex({ id: 1 }, { unique: true, name: 'ad_campaign_id_unique' }),
+      db.collection('ad_campaigns').createIndex({ ownerUserId: 1, createdAt: -1 }),
+      db.collection('monetization_payments').createIndex({ id: 1 }, { unique: true, name: 'monetization_payment_id_unique' }),
+      db.collection('monetization_payments').createIndex({ campaignId: 1, status: 1 }),
+      db.collection('brand_campaigns').createIndex({ id: 1 }, { unique: true, name: 'brand_campaign_id_unique' }),
+      db.collection('brand_campaigns').createIndex({ status: 1, startsAt: 1, endsAt: 1 }),
+      db.collection('affiliate_profiles').createIndex({ userId: 1 }, { unique: true, name: 'affiliate_profile_user_unique' }),
+      db.collection('affiliate_links').createIndex({ code: 1 }, { unique: true, name: 'affiliate_link_code_unique' }),
+      db.collection('affiliate_links').createIndex({ userId: 1, createdAt: -1 }),
+      db.collection('affiliate_clicks').createIndex({ eventId: 1 }, { unique: true, name: 'affiliate_click_event_unique' }),
+      db.collection('affiliate_clicks').createIndex({ userId: 1, createdAt: -1 }),
+      db.collection('affiliate_commissions').createIndex({ id: 1 }, { unique: true, name: 'affiliate_commission_id_unique' }),
+      db.collection('affiliate_commissions').createIndex({ orderId: 1 }, { unique: true, partialFilterExpression: { orderId: { $type: 'string' } }, name: 'affiliate_commission_order_unique' }),
+      db.collection('affiliate_payouts').createIndex({ id: 1 }, { unique: true, name: 'affiliate_payout_id_unique' }),
+      db.collection('affiliate_payouts').createIndex({ userId: 1, status: 1, createdAt: -1 }),
       // Orders
       db.collection('orders').createIndex({ id: 1 }, { unique: true }).catch(() => {}),
       db.collection('settlement_ledger').createIndex({ publicInvoiceId: 1 }, { unique: true, name: 'settlement_invoice_unique' }).catch((err) => { console.error('[MongoDB] Error creando índice único settlement_ledger:', err?.message || err); err.criticalSettlementLedgerIndex = true; throw err; }),
@@ -4501,7 +4518,7 @@ async function route(request, method, path) {
       paymentMethod,
       currency: paymentMethod === 'transfermovil' ? 'CUP' : 'USDC',
       amount: paymentMethod === 'transfermovil'
-        ? Number(settings.premiumPriceCUP || (Number(settings.premiumPriceUSD || 0) * Number(settings.usdRate || 120)))
+        ? (settings.premiumPriceCUP != null ? Number(settings.premiumPriceCUP) : Number(settings.premiumPriceUSD || 0) * Number(settings.usdRate || 120))
         : Number(settings.premiumPriceUSD || 0),
       reference: reference || '',
       screenshot: screenshot || '',

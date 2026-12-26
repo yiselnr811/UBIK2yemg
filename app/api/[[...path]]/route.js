@@ -1533,7 +1533,7 @@ async function route(request, method, path) {
 
   // Public read-only flags so the marketplace can hide disabled monetization entry points.
   if (path[0] === 'monetization' && path[1] === 'features' && method === 'GET') {
-    return json({ features: await getMonetizationFeatures() }, 200, { 'Cache-Control': 'no-store' });
+    return json({ features: await getMonetizationFeatures() });
   }
 
   const resolveAffiliateAttribution = async (code, excludedUserId) => {

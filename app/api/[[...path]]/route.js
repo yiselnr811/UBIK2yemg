@@ -7801,13 +7801,13 @@ function sanitizeBuyerOrder(order) {
       if (!payout || (payout.status !== 'pending_review' && !(payout.status === 'approved' && body.status === 'paid'))) return json({ error: 'Retiro no encontrado o transición no permitida.' }, 409);
       if (body.status === 'approved' || body.status === 'paid') {
         const [commissions, otherPayouts] = await Promise.all([
-          db.collection('affiliate_commissions').find({ userId: payout.userId, currency: payout.currency, status: 'approved' }, { projection: { amount: 1 } }).toArray(),
+          db.collection('affiliate_commissions').find({ userId: payout.userId, currency: payout.currency, status: 'approved' }, { projection: { userId: 1, currency: 1, status: 1, amount: 1 } }).toArray(),
           db.collection('affiliate_payouts').find({
             userId: payout.userId,
             currency: payout.currency,
             id: { $ne: payout.id },
             status: { $in: ['pending_review', 'approved', 'paid'] },
-          }, { projection: { amount: 1 } }).toArray(),
+          }, { projection: { userId: 1, currency: 1, status: 1, amount: 1 } }).toArray(),
         ]);
         if (!canSettleAffiliatePayout(commissions, [...otherPayouts, payout], payout)) {
           return json({ error: 'No se puede aprobar este retiro: el saldo de comisiones aprobadas cambió o fue revertido.' }, 409);

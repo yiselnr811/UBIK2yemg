@@ -16,6 +16,7 @@ import { isValidCubanLocation } from '@/lib/cuba-locations';
 import { checkPrivyConnection } from '@/lib/privy-server';
 import { calculateAffiliateBalances, canSettleAffiliatePayout, isValidMoneyAmount, roundMoney } from '@/lib/affiliate-balance.mjs';
 import { DEFAULT_AFFILIATE_RATES, normalizeAffiliateRates, calculateAffiliateCommission } from '@/lib/affiliate-program.mjs';
+import { handleAppsMarketplaceApi } from '@/lib/apps-marketplace/api.mjs';
 
 // Defensive: an undefined MONGO_URL makes the Mongo driver throw the cryptic
 // "Cannot read properties of undefined (reading 'startsWith')". Fallback + warn.
@@ -1518,6 +1519,12 @@ async function route(request, method, path) {
 
   const db = await getDb();
   const url = new URL(request.url);
+
+  // Marketplace de aplicaciones: rutas aisladas y con permisos propios.
+  const appsMarketplaceResponse = await handleAppsMarketplaceApi({
+    request, method, path, db, requireUser, requireAdmin, getClientIP, rateLimit,
+  });
+  if (appsMarketplaceResponse) return appsMarketplaceResponse;
 
   const getAffiliateRates = async () => {
     const saved = await db.collection('monetization_settings').findOne({ _id: 'affiliate_program' });

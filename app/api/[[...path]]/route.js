@@ -6333,6 +6333,46 @@ function sanitizeBuyerOrder(order) {
       .find({ buyerId: user.id })
       .sort({ createdAt: -1 })
       .toArray();
+
+    // Al abrir/actualizar Mis pedidos, detectar cambios del vendedor ocurridos
+    // después de crear la orden y antes de iniciar el pago.
+    for (const order of orders) {
+      if (order.paymentStatus !== 'pending_payment') continue;
+      const unavailableItems = await getUnavailableOrderItems(db, order);
+      if (!unavailableItems.length) continue;
+
+      const invoice = order.cryptoInvoiceId
+        ? await db.collection('crypto_invoices').findOne({ id: order.cryptoInvoiceId, orderId: order.id })
+        : null;
+      const paymentAlreadyStarted = Boolean(
+        invoice?.txHash ||
+        invoice?.status === 'submitted' ||
+        order.buyerTransactionReference
+      );
+
+      // Crypto pendiente y efectivo todavía no pagado: cancelar y liberar
+      // inventario. En pagos locales con posible transferencia ya realizada,
+      // solo avisar para no provocar una pérdida o doble restitución.
+      const canCancelSafely =
+        order.paymentMethod === 'cash' ||
+        (order.paymentMethod === 'crypto' && invoice?.status === 'pending' && !paymentAlreadyStarted);
+
+      if (canCancelSafely) {
+        const cancelled = await cancelUnpaidOrderForUnavailableProducts(
+          db, order, unavailableItems, user.id
+        );
+        if (cancelled) {
+          order.paymentStatus = 'payment_failed';
+          order.status = 'payment_failed';
+          order.cancellationReason = 'product_unavailable';
+          order.stockReleasedAt = new Date().toISOString();
+        }
+      } else {
+        order.availabilityWarning = true;
+        order.unavailableProducts = unavailableItems;
+      }
+    }
+
     return json({ orders: orders.map(sanitizeBuyerOrder) });
   }
 

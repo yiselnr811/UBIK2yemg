@@ -5101,25 +5101,32 @@ const BuyerDashboard = ({ user, token, showBecomeSeller = false, onBecomeSeller,
       return () => { cancelled = true; };
     }
 
-    setOrdersLoading(true);
-    setOrdersError('');
+    const refreshOrders = (initial = false) => {
+      if (initial) {
+        setOrdersLoading(true);
+        setOrdersError('');
+      }
+      api('/my/orders', { token })
+        .then((data) => {
+          if (!cancelled) setOrders(Array.isArray(data.orders) ? data.orders : []);
+        })
+        .catch((error) => {
+          if (!cancelled && initial) setOrdersError(error?.message || t.ordersLoadError);
+        })
+        .finally(() => {
+          if (!cancelled && initial) setOrdersLoading(false);
+        });
+    };
 
-    api('/my/orders', { token })
-      .then((data) => {
-        if (!cancelled) {
-          setOrders(Array.isArray(data.orders) ? data.orders : []);
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setOrdersError(error?.message || t.ordersLoadError);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setOrdersLoading(false);
-      });
+    refreshOrders(true);
+    // Mantener actualizado el estado si el vendedor agota un producto
+    // mientras el comprador tiene abierto el panel de pedidos.
+    const refreshInterval = window.setInterval(() => refreshOrders(false), 30000);
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      window.clearInterval(refreshInterval);
+    };
   }, [token]);
 
   const submitOrderPaymentReference = async (order, event) => {
@@ -5515,6 +5522,15 @@ const BuyerDashboard = ({ user, token, showBecomeSeller = false, onBecomeSeller,
                         <strong className="break-words">{getOrderStatusLabel(order.paymentStatus || 'pending_payment')}</strong>
                       </div>
                     </div>
+
+                    {(order.cancellationReason === 'product_unavailable' || order.availabilityWarning) && (
+                      <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200">
+                        <strong>Producto agotado o no disponible.</strong>{' '}
+                        {order.cancellationReason === 'product_unavailable'
+                          ? 'El vendedor actualizó la disponibilidad antes de que pagaras. Este pedido fue cancelado, la reserva de inventario fue liberada y no debes realizar el pago. Vuelve al carrito, retira el producto agotado y crea un nuevo pedido con los demás artículos.'
+                          : 'El vendedor actualizó la disponibilidad de un producto de este pedido. No realices una transferencia nueva. Si ya pagaste, conserva el comprobante y contacta al vendedor o a soporte para revisar el caso.'}
+                      </div>
+                    )}
 
                     {order.paymentMethod === 'cash' && order.paymentStatus === 'pending_payment' && (
                       <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">

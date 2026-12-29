@@ -990,6 +990,88 @@ async function generateUniqueUbikCode(orders, excludeId = null) {
   throw new Error('[Orders] No se pudo generar un código UBIK2 único');
 }
 
+// Comprueba disponibilidad comercial actual sin confundirla con el stock
+// ya reservado al crear el pedido.
+async function getUnavailableOrderItems(db, order) {
+  const items = Array.isArray(order?.items) ? order.items : [];
+  const productIds = [...new Set(items.map((item) => item.productId).filter(Boolean))];
+  if (!productIds.length) return items;
+  const products = await db.collection('products').find(
+    { id: { $in: productIds } },
+    { projection: { id: 1, name: 1, available: 1, stock: 1 } }
+  ).toArray();
+  const byId = new Map(products.map((product) => [product.id, product]));
+  return items.filter((item) => {
+    const product = byId.get(item.productId);
+    return !product || product.available === false;
+  }).map((item) => ({
+    productId: item.productId,
+    name: byId.get(item.productId)?.name || item.productName || 'Producto',
+    quantity: Number(item.quantity || 1),
+  }));
+}
+
+// Cancela solo pedidos todavía pendientes cuyo pago no ha comenzado.
+// La marca stockReleasedAt hace que la restitución sea idempotente.
+async function cancelUnpaidOrderForUnavailableProducts(db, order, unavailableItems, actorId = 'system') {
+  const now = new Date().toISOString();
+  const cancelled = await db.collection('orders').updateOne(
+    {
+      id: order.id,
+      paymentStatus: 'pending_payment',
+      $or: [{ stockReleasedAt: { $exists: false } }, { stockReleasedAt: null }],
+    },
+    {
+      $set: {
+        paymentStatus: 'payment_failed',
+        status: 'payment_failed',
+        cancellationReason: 'product_unavailable',
+        stockReleasedAt: now,
+        updatedAt: now,
+      },
+      $push: {
+        statusHistory: {
+          status: 'payment_failed',
+          at: now,
+          by: actorId,
+          notes: 'Pedido cancelado porque el vendedor marcó como agotado o no disponible uno de los productos antes del pago.',
+          unavailableProducts: unavailableItems.map((item) => item.productId),
+        },
+      },
+    }
+  );
+  if (cancelled.modifiedCount !== 1) return false;
+
+  if (order.cryptoInvoiceId) {
+    await db.collection('crypto_invoices').updateOne(
+      { id: order.cryptoInvoiceId, orderId: order.id, status: 'pending', txHash: null },
+      {
+        $set: {
+          status: 'expired',
+          rejectReason: 'Producto agotado o no disponible antes del pago.',
+          updatedAt: now,
+        },
+      }
+    );
+  }
+
+  const productIds = [...new Set((order.items || []).map((item) => item.productId).filter(Boolean))];
+  const products = await db.collection('products').find(
+    { id: { $in: productIds }, stock: { $type: 'number' } },
+    { projection: { id: 1 } }
+  ).toArray();
+  const stockManagedIds = new Set(products.map((product) => product.id));
+  for (const item of order.items || []) {
+    const quantity = Number(item.quantity || 0);
+    if (!stockManagedIds.has(item.productId) || !Number.isInteger(quantity) || quantity <= 0) continue;
+    await db.collection('products').updateOne(
+      { id: item.productId, stock: { $type: 'number' } },
+      { $inc: { stock: quantity } }
+    );
+  }
+  return true;
+}
+
 async function ensureIndexes(db) {
   if (_indexesEnsured) return;
   try {
@@ -6251,6 +6333,46 @@ function sanitizeBuyerOrder(order) {
       .find({ buyerId: user.id })
       .sort({ createdAt: -1 })
       .toArray();
+
+    // Al abrir/actualizar Mis pedidos, detectar cambios del vendedor ocurridos
+    // después de crear la orden y antes de iniciar el pago.
+    for (const order of orders) {
+      if (order.paymentStatus !== 'pending_payment') continue;
+      const unavailableItems = await getUnavailableOrderItems(db, order);
+      if (!unavailableItems.length) continue;
+
+      const invoice = order.cryptoInvoiceId
+        ? await db.collection('crypto_invoices').findOne({ id: order.cryptoInvoiceId, orderId: order.id })
+        : null;
+      const paymentAlreadyStarted = Boolean(
+        invoice?.txHash ||
+        invoice?.status === 'submitted' ||
+        order.buyerTransactionReference
+      );
+
+      // Crypto pendiente y efectivo todavía no pagado: cancelar y liberar
+      // inventario. En pagos locales con posible transferencia ya realizada,
+      // solo avisar para no provocar una pérdida o doble restitución.
+      const canCancelSafely =
+        order.paymentMethod === 'cash' ||
+        (order.paymentMethod === 'crypto' && invoice?.status === 'pending' && !paymentAlreadyStarted);
+
+      if (canCancelSafely) {
+        const cancelled = await cancelUnpaidOrderForUnavailableProducts(
+          db, order, unavailableItems, user.id
+        );
+        if (cancelled) {
+          order.paymentStatus = 'payment_failed';
+          order.status = 'payment_failed';
+          order.cancellationReason = 'product_unavailable';
+          order.stockReleasedAt = new Date().toISOString();
+        }
+      } else {
+        order.availabilityWarning = true;
+        order.unavailableProducts = unavailableItems;
+      }
+    }
+
     return json({ orders: orders.map(sanitizeBuyerOrder) });
   }
 
@@ -7223,6 +7345,25 @@ function sanitizeBuyerOrder(order) {
     // Check status
     if (invoice.status === 'approved') return json({ error: 'Factura ya aprobada' }, 400);
     if (invoice.status === 'rejected') return json({ error: 'Factura rechazada' }, 400);
+    // Si el vendedor agotó el producto después de crear el pedido pero antes
+    // de que el comprador envíe el pago, invalidar la factura y liberar la reserva.
+    const unavailableItems = await getUnavailableOrderItems(db, order);
+    if (unavailableItems.length) {
+      if (invoice.status === 'pending' && !invoice.txHash) {
+        await cancelUnpaidOrderForUnavailableProducts(db, order, unavailableItems, user.id);
+        return json({
+          error: 'No puedes pagar este pedido: uno o varios productos se agotaron o dejaron de estar disponibles. El pedido fue cancelado y el stock reservado se liberó.',
+          code: 'PRODUCT_UNAVAILABLE',
+          unavailableProducts: unavailableItems,
+        }, 409);
+      }
+      return json({
+        error: 'Uno o varios productos del pedido ya no están disponibles. Como el pago pudo haberse enviado, el pedido requiere revisión del vendedor o soporte antes de continuar.',
+        code: 'PRODUCT_UNAVAILABLE_PAYMENT_REVIEW',
+        unavailableProducts: unavailableItems,
+      }, 409);
+    }
+
     if (new Date(invoice.expiresAt) < new Date() && !invoice.txHash) {
       const expiredAt = new Date().toISOString();
       const expiry = await db.collection('crypto_invoices').updateOne(

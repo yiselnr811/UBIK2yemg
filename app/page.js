@@ -5516,6 +5516,12 @@ const BuyerDashboard = ({ user, token, showBecomeSeller = false, onBecomeSeller,
                       </div>
                     </div>
 
+                    {order.cancellationReason === 'product_unavailable' && (
+                      <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200">
+                        <strong>Producto agotado o no disponible.</strong> El vendedor actualizó la disponibilidad antes de que pagaras. Este pedido fue cancelado y no debes realizar el pago. Puedes volver al carrito, retirar el producto agotado y crear un nuevo pedido con los demás artículos.
+                      </div>
+                    )}
+
                     {order.paymentMethod === 'cash' && order.paymentStatus === 'pending_payment' && (
                       <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
                         <strong>Pago por físico:</strong> paga el total directamente al recibir el pedido o recogerlo en el negocio. No se añade impuesto a esta modalidad.

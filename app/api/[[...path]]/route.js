@@ -15,6 +15,7 @@ import { verifyCryptoInvoice, verifyPendingInvoices, isValidTronAddress } from '
 import { isValidCubanLocation } from '@/lib/cuba-locations';
 import { checkPrivyConnection } from '@/lib/privy-server';
 import { calculateAffiliateBalances, canSettleAffiliatePayout, isValidMoneyAmount, roundMoney } from '@/lib/affiliate-balance.mjs';
+import { BUSCO_CATEGORIES, BUSCO_KINDS, BUSCO_OPERATIONS, scoreBuscoMatch } from '@/lib/busco-ofrezco.mjs';
 import { DEFAULT_AFFILIATE_RATES, normalizeAffiliateRates, calculateAffiliateCommission } from '@/lib/affiliate-program.mjs';
 
 // Defensive: an undefined MONGO_URL makes the Mongo driver throw the cryptic
@@ -1600,6 +1601,198 @@ async function route(request, method, path) {
 
   const db = await getDb();
   const url = new URL(request.url);
+
+  // ===== BUSCO Y OFREZCO =====
+  // Publications are separate from inventory products: an offer is not automatically
+  // a purchasable catalog item and a request never reserves stock.
+  if (path[0] === 'busco') {
+    const publicProjection = { _id: 0, userId: 0, moderationNotes: 0 };
+    if (path[1] === 'publications' && method === 'GET') {
+      const publicationId = path[2];
+      if (publicationId) {
+        const publication = await db.collection('busco_publications').findOne(
+          { id: publicationId, status: 'active' },
+          { projection: publicProjection }
+        );
+        return publication ? json({ publication }) : json({ error: 'Publicación no encontrada.' }, 404);
+      }
+
+      const kind = url.searchParams.get('kind') || '';
+      const category = url.searchParams.get('category') || '';
+      const province = url.searchParams.get('province') || '';
+      const municipality = url.searchParams.get('municipality') || '';
+      const q = String(url.searchParams.get('q') || '').trim().slice(0, 100);
+      const pageNumber = Math.max(1, Math.min(1000, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1));
+      const pageSize = Math.max(1, Math.min(40, Number.parseInt(url.searchParams.get('limit') || '20', 10) || 20));
+      const filter = { status: 'active' };
+      if (BUSCO_KINDS.includes(kind)) filter.kind = kind;
+      if (BUSCO_CATEGORIES.includes(category)) filter.category = category;
+      if (province) filter.province = province;
+      if (municipality && province && isValidCubanLocation(province, municipality)) filter.municipality = municipality;
+      if (q) {
+        const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\  const url = new URL(request.url);
+');
+        filter.$or = [
+          { title: { $regex: escaped, $options: 'i' } },
+          { description: { $regex: escaped, $options: 'i' } },
+        ];
+      }
+      const [publications, total] = await Promise.all([
+        db.collection('busco_publications').find(filter, { projection: publicProjection })
+          .sort({ createdAt: -1 }).skip((pageNumber - 1) * pageSize).limit(pageSize).toArray(),
+        db.collection('busco_publications').countDocuments(filter),
+      ]);
+      return json({ publications, total, page: pageNumber, limit: pageSize, hasMore: pageNumber * pageSize < total });
+    }
+
+    if (path[1] === 'publications' && !path[2] && method === 'POST') {
+      const { user, error } = await requireUser(request);
+      if (error) return error;
+      const ip = getClientIP(request);
+      const limit = await rateLimit(db, ip, 'busco-publication', 8, 60 * 1000);
+      if (!limit.allowed) return json({ error: 'Has publicado demasiado rápido. Inténtalo más tarde.', retryAfter: limit.retryAfter }, 429);
+
+      let body;
+      try { body = await request.json(); } catch { return json({ error: 'JSON inválido.' }, 400); }
+      const schema = z.object({
+        kind: z.enum(BUSCO_KINDS),
+        category: z.enum(BUSCO_CATEGORIES),
+        operation: z.enum(BUSCO_OPERATIONS),
+        title: z.string().trim().min(4).max(120),
+        description: z.string().trim().min(8).max(2000),
+        province: z.string().trim().min(2).max(80),
+        municipality: z.string().trim().min(2).max(80),
+        price: z.number().positive().max(100000000).optional(),
+        currency: z.enum(['CUP', 'MLC', 'USD', 'EUR']).default('CUP'),
+        quantity: z.number().int().min(1).max(100000).default(1),
+        condition: z.enum(['nuevo', 'usado', 'no_aplica']).default('no_aplica'),
+        imageUrl: z.string().url().max(1000).optional(),
+      });
+      const parsed = schema.safeParse(body || {});
+      if (!parsed.success) return json({ error: 'Datos de publicación inválidos.', details: parsed.error.flatten().fieldErrors }, 400);
+      const data = parsed.data;
+      if (!isValidCubanLocation(data.province, data.municipality)) return json({ error: 'Selecciona una provincia y municipio válidos de Cuba.' }, 400);
+      const allowedOperations = data.kind === 'busco'
+        ? ['comprar', 'intercambiar', 'regalar', 'prestar', 'contratar', 'trabajar']
+        : ['vender', 'intercambiar', 'regalar', 'prestar', 'trabajar'];
+      if (!allowedOperations.includes(data.operation)) return json({ error: 'La modalidad no corresponde al tipo de publicación.' }, 400);
+      const now = new Date().toISOString();
+      const publication = {
+        id: uuidv4(),
+        userId: user.id,
+        authorName: String(user.name || user.businessName || user.email || 'Usuario UBIK2YEMG').slice(0, 100),
+        businessId: user.businessId || null,
+        kind: data.kind,
+        category: data.category,
+        operation: data.operation,
+        title: data.title,
+        description: data.description,
+        province: data.province,
+        municipality: data.municipality,
+        ...(data.price !== undefined ? { price: data.price } : {}),
+        currency: data.currency,
+        quantity: data.quantity,
+        condition: data.condition,
+        ...(data.imageUrl ? { imageUrl: data.imageUrl } : {}),
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      };
+      await db.collection('busco_publications').insertOne(publication);
+      const { _id, userId, ...publicPublication } = publication;
+      return json({ publication: publicPublication }, 201);
+    }
+
+    if (path[1] === 'mine' && method === 'GET') {
+      const { user, error } = await requireUser(request);
+      if (error) return error;
+      const publications = await db.collection('busco_publications')
+        .find({ userId: user.id }, { projection: publicProjection })
+        .sort({ createdAt: -1 }).limit(100).toArray();
+      const proposals = await db.collection('busco_proposals')
+        .find({ $or: [{ senderId: user.id }, { recipientId: user.id }] }, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 }).limit(100).toArray();
+      return json({ publications, proposals });
+    }
+
+    if (path[1] === 'matches' && method === 'GET') {
+      const { user, error } = await requireUser(request);
+      if (error) return error;
+      const needs = await db.collection('busco_publications')
+        .find({ userId: user.id, kind: 'busco', status: 'active' }, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 }).limit(30).toArray();
+      const offers = await db.collection('busco_publications')
+        .find({ userId: { $ne: user.id }, kind: 'ofrezco', status: 'active' }, { projection: { _id: 0, userId: 0 } })
+        .sort({ createdAt: -1 }).limit(300).toArray();
+      const matches = [];
+      for (const need of needs) {
+        for (const offer of offers) {
+          const score = scoreBuscoMatch(need, offer);
+          if (score >= 45) matches.push({ needId: need.id, needTitle: need.title, offer, score });
+        }
+      }
+      matches.sort((a, b) => b.score - a.score);
+      return json({ matches: matches.slice(0, 50) });
+    }
+
+    if (path[1] === 'proposals' && !path[2] && method === 'POST') {
+      const { user, error } = await requireUser(request);
+      if (error) return error;
+      const limit = await rateLimit(db, getClientIP(request), 'busco-proposal', 20, 60 * 1000);
+      if (!limit.allowed) return json({ error: 'Demasiadas propuestas. Inténtalo más tarde.', retryAfter: limit.retryAfter }, 429);
+      let body;
+      try { body = await request.json(); } catch { return json({ error: 'JSON inválido.' }, 400); }
+      const publicationId = String(body?.publicationId || '').trim().slice(0, 100);
+      const message = String(body?.message || '').trim().slice(0, 1000);
+      if (!publicationId || message.length < 3) return json({ error: 'Indica la publicación y escribe un mensaje.' }, 400);
+      const publication = await db.collection('busco_publications').findOne({ id: publicationId, status: 'active' });
+      if (!publication) return json({ error: 'La publicación ya no está disponible.' }, 404);
+      if (publication.userId === user.id) return json({ error: 'No puedes responder a tu propia publicación.' }, 400);
+      const proposal = {
+        id: uuidv4(),
+        publicationId,
+        publicationTitle: publication.title,
+        senderId: user.id,
+        senderName: String(user.name || user.email || 'Usuario').slice(0, 100),
+        recipientId: publication.userId,
+        message,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      };
+      await db.collection('busco_proposals').insertOne(proposal);
+      const { _id, ...publicProposal } = proposal;
+      return json({ proposal: publicProposal }, 201);
+    }
+
+    if (path[1] === 'proposals' && path[2] && method === 'PUT') {
+      const { user, error } = await requireUser(request);
+      if (error) return error;
+      let body;
+      try { body = await request.json(); } catch { return json({ error: 'JSON inválido.' }, 400); }
+      if (!['accepted', 'rejected'].includes(body?.status)) return json({ error: 'Estado de propuesta inválido.' }, 400);
+      const result = await db.collection('busco_proposals').updateOne(
+        { id: path[2], recipientId: user.id, status: 'pending' },
+        { $set: { status: body.status, updatedAt: new Date().toISOString() } }
+      );
+      if (!result.modifiedCount) return json({ error: 'Propuesta no encontrada o ya revisada.' }, 404);
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[1] === 'publications' && path[2] && method === 'PUT') {
+      const { user, error } = await requireUser(request);
+      if (error) return error;
+      let body;
+      try { body = await request.json(); } catch { return json({ error: 'JSON inválido.' }, 400); }
+      if (!['active', 'closed'].includes(body?.status)) return json({ error: 'Estado de publicación inválido.' }, 400);
+      const result = await db.collection('busco_publications').updateOne(
+        { id: path[2], userId: user.id },
+        { $set: { status: body.status, updatedAt: new Date().toISOString() } }
+      );
+      if (!result.matchedCount) return json({ error: 'Publicación no encontrada.' }, 404);
+      return json({ ok: true, status: body.status });
+    }
+  }
+
 
   const getAffiliateRates = async () => {
     const saved = await db.collection('monetization_settings').findOne({ _id: 'affiliate_program' });

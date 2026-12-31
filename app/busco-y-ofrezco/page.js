@@ -142,6 +142,25 @@ export default function BuscoYOfrezcoPage() {
     } catch (error) { setNotice(error.message); }
   };
 
+  const reviewProposal = async (proposalId, status) => {
+    try {
+      await api('busco/proposals/' + encodeURIComponent(proposalId), { method: 'PUT', body: { status } });
+      const refreshed = await api('busco/mine');
+      setMyData(refreshed);
+      setNotice(status === 'accepted' ? 'Propuesta aceptada.' : 'Propuesta rechazada.');
+    } catch (error) { setNotice(error.message); }
+  };
+
+  const closePublication = async (publicationId) => {
+    try {
+      await api('busco/publications/' + encodeURIComponent(publicationId), { method: 'PUT', body: { status: 'closed' } });
+      const refreshed = await api('busco/mine');
+      setMyData(refreshed);
+      await loadPublications();
+      setNotice('Publicación cerrada.');
+    } catch (error) { setNotice(error.message); }
+  };
+
   const sendProposal = async (event) => {
     event.preventDefault();
     if (!token) {
@@ -259,9 +278,11 @@ export default function BuscoYOfrezcoPage() {
           <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
             <div className="mb-3 flex items-center justify-between"><h2 className="text-lg font-bold">Mi actividad</h2><button onClick={() => setShowMine(false)} className="text-sm text-emerald-700">Cerrar</button></div>
             <h3 className="mb-2 font-semibold">Mis publicaciones ({myData.publications?.length || 0})</h3>
-            {(myData.publications || []).map((item) => <div key={item.id} className="mb-2 rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-800"><strong>{item.title}</strong><span className="ml-2 text-xs text-slate-500">{item.status}</span></div>)}
-            <h3 className="mb-2 mt-4 font-semibold">Propuestas recibidas y enviadas ({myData.proposals?.length || 0})</h3>
-            {(myData.proposals || []).map((item) => <div key={item.id} className="mb-2 rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-800"><strong>{item.publicationTitle}</strong><p className="mt-1">{item.message}</p><span className="text-xs text-slate-500">Estado: {item.status}</span></div>)}
+            {(myData.publications || []).map((item) => <div key={item.id} className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-800"><div><strong>{item.title}</strong><span className="ml-2 text-xs text-slate-500">{item.status}</span></div>{item.status === 'active' && <button onClick={() => closePublication(item.id)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold dark:border-slate-600">Cerrar publicación</button>}</div>)}
+            <h3 className="mb-2 mt-4 font-semibold">Propuestas recibidas ({myData.incomingProposals?.length || 0})</h3>
+            {(myData.incomingProposals || []).map((item) => <div key={item.id} className="mb-2 rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-800"><div className="flex flex-wrap justify-between gap-2"><strong>{item.publicationTitle}</strong><span className="text-xs text-slate-500">{item.status}</span></div><p className="mt-1">{item.message}</p>{item.status === 'pending' && <div className="mt-3 flex gap-2"><button onClick={() => reviewProposal(item.id, 'accepted')} className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white">Aceptar</button><button onClick={() => reviewProposal(item.id, 'rejected')} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold dark:border-slate-600">Rechazar</button></div>}</div>)}
+            <h3 className="mb-2 mt-4 font-semibold">Propuestas enviadas ({myData.outgoingProposals?.length || 0})</h3>
+            {(myData.outgoingProposals || []).map((item) => <div key={item.id} className="mb-2 rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-800"><strong>{item.publicationTitle}</strong><p className="mt-1">{item.message}</p><span className="text-xs text-slate-500">Estado: {item.status}</span></div>)}
           </section>
         )}
 

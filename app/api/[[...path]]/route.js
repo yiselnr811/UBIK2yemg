@@ -1631,7 +1631,6 @@ async function route(request, method, path) {
       if (municipality && province && isValidCubanLocation(province, municipality)) filter.municipality = municipality;
       if (q) {
         const escaped = q.replace(/[.*+?^$|{}()[\]\\]/g, (character) => '\\' + character);
-');
         filter.$or = [
           { title: { $regex: escaped, $options: 'i' } },
           { description: { $regex: escaped, $options: 'i' } },

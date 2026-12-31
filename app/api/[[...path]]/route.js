@@ -1705,29 +1705,40 @@ async function route(request, method, path) {
     if (path[1] === 'mine' && method === 'GET') {
       const { user, error } = await requireUser(request);
       if (error) return error;
-      const publications = await db.collection('busco_publications')
-        .find({ userId: user.id }, { projection: publicProjection })
-        .sort({ createdAt: -1 }).limit(100).toArray();
-      const proposals = await db.collection('busco_proposals')
-        .find({ $or: [{ senderId: user.id }, { recipientId: user.id }] }, { projection: { _id: 0 } })
-        .sort({ createdAt: -1 }).limit(100).toArray();
-      return json({ publications, proposals });
+      const [publications, incomingProposals, outgoingProposals] = await Promise.all([
+        db.collection('busco_publications')
+          .find({ userId: user.id }, { projection: publicProjection })
+          .sort({ createdAt: -1 }).limit(100).toArray(),
+        db.collection('busco_proposals')
+          .find({ recipientId: user.id }, { projection: { _id: 0 } })
+          .sort({ createdAt: -1 }).limit(100).toArray(),
+        db.collection('busco_proposals')
+          .find({ senderId: user.id }, { projection: { _id: 0 } })
+          .sort({ createdAt: -1 }).limit(100).toArray(),
+      ]);
+      return json({ publications, incomingProposals, outgoingProposals });
     }
 
     if (path[1] === 'matches' && method === 'GET') {
       const { user, error } = await requireUser(request);
       if (error) return error;
-      const needs = await db.collection('busco_publications')
-        .find({ userId: user.id, kind: 'busco', status: 'active' }, { projection: { _id: 0 } })
-        .sort({ createdAt: -1 }).limit(30).toArray();
-      const offers = await db.collection('busco_publications')
-        .find({ userId: { $ne: user.id }, kind: 'ofrezco', status: 'active' }, { projection: { _id: 0, userId: 0 } })
-        .sort({ createdAt: -1 }).limit(300).toArray();
+      const [myNeeds, myOffers, otherNeeds, otherOffers] = await Promise.all([
+        db.collection('busco_publications').find({ userId: user.id, kind: 'busco', status: 'active' }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(30).toArray(),
+        db.collection('busco_publications').find({ userId: user.id, kind: 'ofrezco', status: 'active' }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(30).toArray(),
+        db.collection('busco_publications').find({ userId: { $ne: user.id }, kind: 'busco', status: 'active' }, { projection: { _id: 0, userId: 0 } }).sort({ createdAt: -1 }).limit(300).toArray(),
+        db.collection('busco_publications').find({ userId: { $ne: user.id }, kind: 'ofrezco', status: 'active' }, { projection: { _id: 0, userId: 0 } }).sort({ createdAt: -1 }).limit(300).toArray(),
+      ]);
       const matches = [];
-      for (const need of needs) {
-        for (const offer of offers) {
+      for (const need of myNeeds) {
+        for (const offer of otherOffers) {
           const score = scoreBuscoMatch(need, offer);
-          if (score >= 45) matches.push({ needId: need.id, needTitle: need.title, offer, score });
+          if (score >= 45) matches.push({ direction: 'offer_for_my_need', needId: need.id, needTitle: need.title, offer, score });
+        }
+      }
+      for (const offer of myOffers) {
+        for (const need of otherNeeds) {
+          const score = scoreBuscoMatch(need, offer);
+          if (score >= 45) matches.push({ direction: 'my_offer_for_need', needId: need.id, needTitle: need.title, offer: need, score });
         }
       }
       matches.sort((a, b) => b.score - a.score);

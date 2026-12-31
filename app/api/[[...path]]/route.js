@@ -15,7 +15,7 @@ import { verifyCryptoInvoice, verifyPendingInvoices, isValidTronAddress } from '
 import { isValidCubanLocation } from '@/lib/cuba-locations';
 import { checkPrivyConnection } from '@/lib/privy-server';
 import { calculateAffiliateBalances, canSettleAffiliatePayout, isValidMoneyAmount, roundMoney } from '@/lib/affiliate-balance.mjs';
-import { BUSCO_CATEGORIES, BUSCO_KINDS, BUSCO_OPERATIONS, scoreBuscoMatch } from '@/lib/busco-ofrezco.mjs';
+import { BUSCO_CATEGORIES, BUSCO_KINDS, BUSCO_OPERATIONS, BUSCO_REPORT_STATUSES, scoreBuscoMatch } from '@/lib/busco-ofrezco.mjs';
 import { DEFAULT_AFFILIATE_RATES, normalizeAffiliateRates, calculateAffiliateCommission } from '@/lib/affiliate-program.mjs';
 
 // Defensive: an undefined MONGO_URL makes the Mongo driver throw the cryptic
@@ -1733,10 +1733,10 @@ async function route(request, method, path) {
       const { user, error } = await requireUser(request);
       if (error) return error;
       const [myNeeds, myOffers, otherNeeds, otherOffers] = await Promise.all([
-        db.collection('busco_publications').find({ userId: user.id, kind: 'busco', status: 'active' }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(30).toArray(),
-        db.collection('busco_publications').find({ userId: user.id, kind: 'ofrezco', status: 'active' }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(30).toArray(),
-        db.collection('busco_publications').find({ userId: { $ne: user.id }, kind: 'busco', status: 'active' }, { projection: { _id: 0, userId: 0 } }).sort({ createdAt: -1 }).limit(300).toArray(),
-        db.collection('busco_publications').find({ userId: { $ne: user.id }, kind: 'ofrezco', status: 'active' }, { projection: { _id: 0, userId: 0 } }).sort({ createdAt: -1 }).limit(300).toArray(),
+        db.collection('busco_publications').find({ userId: user.id, kind: 'busco', status: 'active' }, { projection: publicProjection }).sort({ createdAt: -1 }).limit(30).toArray(),
+        db.collection('busco_publications').find({ userId: user.id, kind: 'ofrezco', status: 'active' }, { projection: publicProjection }).sort({ createdAt: -1 }).limit(30).toArray(),
+        db.collection('busco_publications').find({ userId: { $ne: user.id }, kind: 'busco', status: 'active' }, { projection: publicProjection }).sort({ createdAt: -1 }).limit(300).toArray(),
+        db.collection('busco_publications').find({ userId: { $ne: user.id }, kind: 'ofrezco', status: 'active' }, { projection: publicProjection }).sort({ createdAt: -1 }).limit(300).toArray(),
       ]);
       const matches = [];
       for (const need of myNeeds) {
@@ -8147,6 +8147,7 @@ function sanitizeBuyerOrder(order) {
 
     if (path[2] === 'reports' && method === 'GET') {
       const status = url.searchParams.get('status') || 'pending';
+      if (!BUSCO_REPORT_STATUSES.includes(status) && status !== 'all') return json({ error: 'Filtro de estado de denuncia inválido.' }, 400);
       const filter = status === 'all' ? {} : { status };
       const reports = await db.collection('busco_reports').find(filter, { projection: { _id: 0 } })
         .sort({ createdAt: -1 }).limit(200).toArray();

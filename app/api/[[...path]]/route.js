@@ -1630,7 +1630,7 @@ async function route(request, method, path) {
       if (province) filter.province = province;
       if (municipality && province && isValidCubanLocation(province, municipality)) filter.municipality = municipality;
       if (q) {
-        const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\  const url = new URL(request.url);
+        const escaped = q.replace(/[.*+?^$|{}()[\]\\]/g, (character) => '\\' + character);
 ');
         filter.$or = [
           { title: { $regex: escaped, $options: 'i' } },

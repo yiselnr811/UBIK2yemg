@@ -1616,7 +1616,7 @@ async function route(request, method, path) {
   // Publications are separate from inventory products: an offer is not automatically
   // a purchasable catalog item and a request never reserves stock.
   if (path[0] === 'busco') {
-    const publicProjection = { _id: 0, userId: 0, moderationNotes: 0 };
+    const publicProjection = { _id: 0, userId: 0, moderationNotes: 0, moderationNote: 0, moderatedBy: 0, moderatedAt: 0 };
     if (path[1] === 'publications' && method === 'GET') {
       const publicationId = path[2];
       if (publicationId) {

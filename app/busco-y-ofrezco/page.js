@@ -55,6 +55,10 @@ export default function BuscoYOfrezcoPage() {
   const [myData, setMyData] = useState(null);
   const [showMine, setShowMine] = useState(false);
   const [notice, setNotice] = useState('');
+  const [reportTarget, setReportTarget] = useState(null);
+  const [reportReason, setReportReason] = useState('fraud');
+  const [reportDetails, setReportDetails] = useState('');
+  const [sendingReport, setSendingReport] = useState(false);
 
   const api = useCallback(async (path, options = {}) => {
     const response = await fetch('/api/' + path, {
@@ -175,6 +179,29 @@ export default function BuscoYOfrezcoPage() {
       setNotice('Propuesta enviada. El propietario podrá revisarla desde su cuenta.');
     } catch (error) { setNotice(error.message); }
     finally { setSendingProposal(false); }
+  };
+
+  const submitReport = async (event) => {
+    event.preventDefault();
+    if (!token) {
+      setNotice('Inicia sesión para denunciar una publicación.');
+      setReportTarget(null);
+      return;
+    }
+    setSendingReport(true);
+    try {
+      await api('busco/reports', {
+        method: 'POST',
+        body: { publicationId: reportTarget.id, reason: reportReason, details: reportDetails },
+      });
+      setReportTarget(null);
+      setReportDetails('');
+      setNotice('Denuncia enviada. El equipo de UBIK2YEMG la revisará.');
+    } catch (error) {
+      setNotice(error.message);
+    } finally {
+      setSendingReport(false);
+    }
   };
 
   const money = (item) => item.price == null ? '' : new Intl.NumberFormat('es-CU', { maximumFractionDigits: 2 }).format(item.price) + ' ' + (item.currency || 'CUP');
@@ -313,13 +340,41 @@ export default function BuscoYOfrezcoPage() {
                   </div>
                   <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
                     <span className="text-xs text-slate-500">{item.authorName || 'Usuario UBIK2YEMG'}</span>
-                    <button onClick={() => { setSelected(item); setProposalMessage(''); }} className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 dark:bg-slate-700"><MessageCircle className="h-4 w-4" /> Responder</button>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => { setReportTarget(item); setReportReason('fraud'); setReportDetails(''); }} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:border-rose-400 hover:text-rose-700 dark:border-slate-700 dark:text-slate-300">Denunciar</button>
+                      <button onClick={() => { setSelected(item); setProposalMessage(''); }} className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 dark:bg-slate-700"><MessageCircle className="h-4 w-4" /> Responder</button>
+                    </div>
                   </div>
                 </article>
               ))}
             </div>
           )}
         </section>
+
+        {reportTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <form onSubmit={submitReport} className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900">
+              <div className="mb-3 flex items-start justify-between gap-3">
+                <div><h2 className="text-lg font-bold">Denunciar publicación</h2><p className="mt-1 text-sm text-slate-500">{reportTarget.title}</p></div>
+                <button type="button" onClick={() => setReportTarget(null)} aria-label="Cerrar"><X className="h-5 w-5" /></button>
+              </div>
+              <label className="block text-sm font-medium">Motivo
+                <select value={reportReason} onChange={(e) => setReportReason(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 bg-white p-3 dark:border-slate-700 dark:bg-slate-950">
+                  <option value="fraud">Posible estafa o fraude</option>
+                  <option value="misleading">Información engañosa</option>
+                  <option value="prohibited">Producto o servicio prohibido</option>
+                  <option value="spam">Spam o publicación repetida</option>
+                  <option value="other">Otro motivo</option>
+                </select>
+              </label>
+              <label className="mt-3 block text-sm font-medium">Detalles (opcional)
+                <textarea rows={3} maxLength={1000} value={reportDetails} onChange={(e) => setReportDetails(e.target.value)} placeholder="Explica brevemente el problema..." className="mt-1 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm dark:border-slate-700 dark:bg-slate-950" />
+              </label>
+              <button disabled={sendingReport} className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-rose-700 px-4 py-3 font-bold text-white disabled:opacity-60">{sendingReport ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Enviar denuncia</button>
+              <p className="mt-2 text-xs text-slate-500">Puedes denunciar cada publicación una sola vez. Las denuncias son privadas.</p>
+            </form>
+          </div>
+        )}
 
         {selected && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">

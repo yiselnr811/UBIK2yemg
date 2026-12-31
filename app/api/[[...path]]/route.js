@@ -1224,6 +1224,16 @@ async function ensureIndexes(db) {
       db.collection('users').createIndex({ id: 1 }, { unique: true }).catch(() => {}),
       db.collection('users').createIndex({ resetToken: 1 }),
       db.collection('security_rate_limits').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      // BUSCO Y OFREZCO: bounded public listing, owner history and report/moderation queues.
+      db.collection('busco_publications').createIndex({ id: 1 }, { unique: true, name: 'busco_publication_id_unique' }),
+      db.collection('busco_publications').createIndex({ status: 1, createdAt: -1 }, { name: 'busco_publication_feed' }),
+      db.collection('busco_publications').createIndex({ userId: 1, createdAt: -1 }, { name: 'busco_publication_owner' }),
+      db.collection('busco_proposals').createIndex({ id: 1 }, { unique: true, name: 'busco_proposal_id_unique' }),
+      db.collection('busco_proposals').createIndex({ recipientId: 1, createdAt: -1 }, { name: 'busco_proposal_inbox' }),
+      db.collection('busco_proposals').createIndex({ senderId: 1, createdAt: -1 }, { name: 'busco_proposal_outbox' }),
+      db.collection('busco_reports').createIndex({ id: 1 }, { unique: true, name: 'busco_report_id_unique' }),
+      db.collection('busco_reports').createIndex({ status: 1, createdAt: -1 }, { name: 'busco_report_queue' }),
+      db.collection('busco_reports').createIndex({ publicationId: 1, reportedBy: 1 }, { unique: true, name: 'busco_report_one_per_user' }),
       // Reviews
       db.collection('reviews').createIndex({ productId: 1, createdAt: -1 }),
       db.collection('reviews').createIndex({ businessId: 1, createdAt: -1 }),
@@ -1800,6 +1810,41 @@ async function route(request, method, path) {
       );
       if (!result.matchedCount) return json({ error: 'Publicación no encontrada.' }, 404);
       return json({ ok: true, status: body.status });
+    }
+
+    // Authenticated users can report an active listing once; reports are private.
+    if (path[1] === 'reports' && !path[2] && method === 'POST') {
+      const { user, error } = await requireUser(request);
+      if (error) return error;
+      const limit = await rateLimit(db, getClientIP(request), 'busco-report', 5, 60 * 60 * 1000);
+      if (!limit.allowed) return json({ error: 'Has enviado demasiadas denuncias. Inténtalo más tarde.', retryAfter: limit.retryAfter }, 429);
+      let body;
+      try { body = await request.json(); } catch { return json({ error: 'JSON inválido.' }, 400); }
+      const publicationId = String(body?.publicationId || '').trim().slice(0, 100);
+      const reason = String(body?.reason || '');
+      const details = String(body?.details || '').trim().slice(0, 1000);
+      if (!publicationId || !['fraud', 'misleading', 'prohibited', 'spam', 'other'].includes(reason)) {
+        return json({ error: 'Indica una publicación y un motivo válido.' }, 400);
+      }
+      const publication = await db.collection('busco_publications').findOne({ id: publicationId, status: 'active' }, { projection: { id: 1, userId: 1 } });
+      if (!publication) return json({ error: 'Publicación no encontrada o no disponible.' }, 404);
+      if (publication.userId === user.id) return json({ error: 'No puedes denunciar tu propia publicación.' }, 400);
+      const report = {
+        id: uuidv4(),
+        publicationId,
+        reportedBy: user.id,
+        reason,
+        details,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      };
+      try {
+        await db.collection('busco_reports').insertOne(report);
+      } catch (insertError) {
+        if (insertError?.code === 11000) return json({ error: 'Ya has denunciado esta publicación.' }, 409);
+        throw insertError;
+      }
+      return json({ ok: true, message: 'Denuncia enviada para revisión.' }, 201);
     }
   }
 
@@ -8069,6 +8114,58 @@ function sanitizeBuyerOrder(order) {
     };
     await db.collection('reports').insertOne(report);
     return json({ ok: true, message: 'Reporte enviado, gracias por tu colaboración.' });
+  }
+
+  // ===== BUSCO Y OFREZCO MODERATION (admin only) =====
+  if (path[0] === 'admin' && path[1] === 'busco') {
+    const { user, error } = await requireAdmin(request);
+    if (error) return error;
+
+    if (path[2] === 'publications' && method === 'GET') {
+      const status = url.searchParams.get('status') || 'active';
+      const allowedStatuses = ['active', 'closed', 'hidden', 'removed'];
+      if (!allowedStatuses.includes(status) && status !== 'all') return json({ error: 'Filtro de estado inválido.' }, 400);
+      const filter = status === 'all' ? {} : { status };
+      const publications = await db.collection('busco_publications')
+        .find(filter, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 }).limit(200).toArray();
+      return json({ publications });
+    }
+
+    if (path[2] === 'publications' && path[3] && method === 'PUT') {
+      let body;
+      try { body = await request.json(); } catch { return json({ error: 'JSON inválido.' }, 400); }
+      if (!['active', 'hidden', 'removed'].includes(body?.status)) return json({ error: 'Estado de moderación inválido.' }, 400);
+      const moderationNote = String(body?.moderationNote || '').trim().slice(0, 1000);
+      const result = await db.collection('busco_publications').updateOne(
+        { id: path[3] },
+        { $set: { status: body.status, moderationNote, moderatedAt: new Date().toISOString(), moderatedBy: user.id, updatedAt: new Date().toISOString() } }
+      );
+      if (!result.matchedCount) return json({ error: 'Publicación no encontrada.' }, 404);
+      return json({ ok: true, status: body.status });
+    }
+
+    if (path[2] === 'reports' && method === 'GET') {
+      const status = url.searchParams.get('status') || 'pending';
+      const filter = status === 'all' ? {} : { status };
+      const reports = await db.collection('busco_reports').find(filter, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 }).limit(200).toArray();
+      return json({ reports });
+    }
+
+    if (path[2] === 'reports' && path[3] && method === 'PUT') {
+      let body;
+      try { body = await request.json(); } catch { return json({ error: 'JSON inválido.' }, 400); }
+      if (!['reviewed', 'dismissed', 'action_taken'].includes(body?.status)) return json({ error: 'Estado de denuncia inválido.' }, 400);
+      const result = await db.collection('busco_reports').updateOne(
+        { id: path[3] },
+        { $set: { status: body.status, notes: String(body?.notes || '').trim().slice(0, 1000), resolvedAt: new Date().toISOString(), resolvedBy: user.id } }
+      );
+      if (!result.matchedCount) return json({ error: 'Denuncia no encontrada.' }, 404);
+      return json({ ok: true, status: body.status });
+    }
+
+    return json({ error: 'Ruta de moderación no encontrada.' }, 404);
   }
 
   // ===== UBIK2 MONETIZATION ADMIN ROUTES (before legacy admin router) =====

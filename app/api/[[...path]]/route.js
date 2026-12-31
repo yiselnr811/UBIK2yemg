@@ -1805,7 +1805,7 @@ async function route(request, method, path) {
       try { body = await request.json(); } catch { return json({ error: 'JSON inválido.' }, 400); }
       if (!['active', 'closed'].includes(body?.status)) return json({ error: 'Estado de publicación inválido.' }, 400);
       const result = await db.collection('busco_publications').updateOne(
-        { id: path[2], userId: user.id },
+        { id: path[2], userId: user.id, status: { $in: ['active', 'closed'] } },
         { $set: { status: body.status, updatedAt: new Date().toISOString() } }
       );
       if (!result.matchedCount) return json({ error: 'Publicación no encontrada.' }, 404);

@@ -3486,6 +3486,14 @@ const Header = ({ t, lang, setLang, dark, setDark, user, business, onLogout, onL
           </Button>
         )}
         <Button
+          variant="outline"
+          size="sm"
+          onClick={() => { window.location.href = '/busco-y-ofrezco'; }}
+          className="hidden sm:inline-flex border-emerald-600 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+        >
+          <Search className="h-4 w-4 mr-1" /> BUSCO / OFREZCO
+        </Button>
+        <Button
           variant="default"
           size="sm"
           onClick={onPublish}
@@ -4064,6 +4072,14 @@ const Home = ({ t, stats, categories, category, setCategory, featured, products,
                 className="h-10 bg-[#00A86B] hover:bg-[#008F5B] text-white font-bold shadow-lg flex-1 md:flex-initial md:px-6"
               >
                 <Plus className="h-4 w-4 mr-1.5" /> Publicar gratis
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => { window.location.href = '/busco-y-ofrezco'; }}
+                className="h-10 bg-white/10 backdrop-blur-md border-white/50 text-white hover:bg-white/20 font-bold flex-1 md:flex-initial md:px-6"
+              >
+                <Search className="h-4 w-4 mr-1.5" /> BUSCO / OFREZCO
               </Button>
               {!isLogged && (
                 <Button

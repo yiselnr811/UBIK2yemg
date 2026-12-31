@@ -1679,7 +1679,7 @@ async function route(request, method, path) {
       const publication = {
         id: uuidv4(),
         userId: user.id,
-        authorName: String(user.name || user.businessName || user.email || 'Usuario UBIK2YEMG').slice(0, 100),
+        authorName: String(user.name || user.businessName || 'Usuario UBIK2YEMG').slice(0, 100),
         businessId: user.businessId || null,
         kind: data.kind,
         category: data.category,
@@ -1752,7 +1752,7 @@ async function route(request, method, path) {
         publicationId,
         publicationTitle: publication.title,
         senderId: user.id,
-        senderName: String(user.name || user.email || 'Usuario').slice(0, 100),
+        senderName: String(user.name || 'Usuario').slice(0, 100),
         recipientId: publication.userId,
         message,
         status: 'pending',
